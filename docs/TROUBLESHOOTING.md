@@ -23,6 +23,11 @@ ASUS TUF Gaming LC III 360 ARGB LCD (USB `0b05:1c7b`).
 
 ## Re-atar el driver USB tras suspend/resume
 
+**El daemon lo hace solo.** Como corre como root, detecta que los nodos
+hidraw han desaparecido y vuelve a atar las interfaces al driver `usbhid`
+(`Interfaces re-atadas a usbhid: 8-10:1.0, 8-10:1.1` en el journal). Solo
+tienes que re-atarlo a mano si el daemon no esta corriendo.
+
 Tras un error de resume (p. ej. `xHC error in resume`, USB `8-10`) las
 interfaces quedan sin driver y desaparecen los hidraw:
 

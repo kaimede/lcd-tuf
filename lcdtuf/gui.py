@@ -237,12 +237,12 @@ class LcdWindow(Adw.ApplicationWindow):
         payload = copy.deepcopy(self.config)
         mode = MODE_VALUES[self.mode_row.get_selected()]
         payload["display"]["mode"] = mode
-        payload["display"]["overlay_temps"] = mode == "overlay"
         payload["display"]["interval_ms"] = int(self.interval_spin.get_value() * 1000)
         payload["source"]["rotate_degrees"] = ROTATION_VALUES[
             self.rotate_row.get_selected()
         ]
-        payload["source"]["path"] = str(self._source_path())
+        # La ruta se deja tal cual: solo cambia si el usuario elige otra
+        # imagen en el selector (esa si es absoluta).
         return payload
 
     # ------------------------------------------------------------------

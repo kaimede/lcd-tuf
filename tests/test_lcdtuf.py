@@ -87,6 +87,30 @@ class TestConfig(unittest.TestCase):
         problems = config_mod.validate_config(config)
         self.assertEqual(len(problems), 2)
 
+    def test_hex_preserved_on_save(self):
+        config = config_mod.default_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            config_mod.save_config(path, config)
+            text = path.read_text()
+        self.assertIn("0xb05", text)
+        self.assertIn("0x1c7b", text)
+
+    def test_comments_are_preserved(self):
+        try:
+            import tomlkit  # noqa: F401
+        except ImportError:
+            self.skipTest("tomlkit no instalado")
+        config = config_mod.default_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text("# mi comentario\n[device]\n# otro\nvendor_id = 0x0b05\n")
+            config_mod.save_config(path, config)
+            text = path.read_text()
+        self.assertIn("# mi comentario", text)
+        self.assertIn("# otro", text)
+        self.assertIn("0x0b05", text)
+
     def test_basedir_cwd(self):
         config = config_mod.default_config()
         config["basedir"] = "cwd"
@@ -106,6 +130,36 @@ class TestConfig(unittest.TestCase):
         config["source"]["path"] = "./screen.jpg"
         resolved = config_mod.resolve_source_path(config, REPO / "config.toml")
         self.assertEqual(resolved, (REPO / "screen.jpg").resolve())
+
+
+class TestDashboardUnits(unittest.TestCase):
+    def test_celsius_and_fahrenheit(self):
+        self.assertEqual(dashboard._fmt_temp(45), "45\u00b0C")
+        self.assertEqual(dashboard._fmt_temp(45, "fahrenheit"), "113\u00b0F")
+        self.assertEqual(dashboard._fmt_temp(None), "--\u00b0")
+        self.assertEqual(dashboard._fmt_temp_short(45, "fahrenheit"), "113\u00b0")
+
+    def test_clock_format(self):
+        from lcdtuf import sensors
+
+        self.assertRegex(sensors.read_clock("24h"), r"^\d{2}:\d{2}:\d{2}$")
+        self.assertRegex(sensors.read_clock("12h"), r"^\d{2}:\d{2}:\d{2} (AM|PM)$")
+
+
+class TestUsbRebind(unittest.TestCase):
+    def test_rebind_is_callable(self):
+        from lcdtuf import protocol
+
+        self.assertTrue(callable(protocol.rebind_usbhid))
+
+    def test_rebind_without_root_is_noop(self):
+        import os
+
+        from lcdtuf import protocol
+
+        if os.geteuid() == 0:
+            self.skipTest("corre como root")
+        self.assertEqual(protocol.rebind_usbhid(), [])
 
 
 class TestImaging(unittest.TestCase):

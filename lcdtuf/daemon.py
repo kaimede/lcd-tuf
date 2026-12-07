@@ -21,9 +21,37 @@ from .engine import DisplayEngine
 
 DEFAULT_RUNTIME_DIR = "/run/lcd-tuf"
 
+LOG_LEVELS = {"debug": 10, "info": 20, "warn": 30, "warning": 30, "error": 40}
 
-def _log(message: str) -> None:
-    print(f"[lcd-tuf] {message}", flush=True)
+COLORS = {
+    "debug": "\033[38;5;244m",
+    "info": "\033[38;5;39m",
+    "warn": "\033[38;5;214m",
+    "error": "\033[38;5;203m",
+}
+RESET = "\033[0m"
+
+
+class Logger:
+    """Log con niveles; el color solo se usa si la salida es una terminal."""
+
+    def __init__(self, level: str = "info", color: bool = True):
+        self.set_level(level)
+        self.color = color
+
+    def set_level(self, level: str) -> None:
+        self.level = LOG_LEVELS.get(str(level).lower(), LOG_LEVELS["info"])
+
+    def __call__(self, message: str, level: str = "info") -> None:
+        if LOG_LEVELS.get(level, LOG_LEVELS["info"]) < self.level:
+            return
+        prefix = f"[lcd-tuf] "
+        if self.color and sys.stdout.isatty():
+            prefix = f"{COLORS.get(level, '')}{prefix}{RESET}"
+        print(f"{prefix}{message}", flush=True)
+
+
+_log = Logger()
 
 
 class LcdDaemon:
@@ -61,13 +89,51 @@ class LcdDaemon:
                                   daemon=True)
         thread.start()
         self._threads.append(thread)
+        watcher = threading.Thread(target=self._watch_config, name="config-watch",
+                                   daemon=True)
+        watcher.start()
+        self._threads.append(watcher)
         self.log(f"Daemon iniciado. Socket: {self.socket_path}")
 
     def _engine_loop(self) -> None:
         try:
             self.engine.run(self._stop)
         except Exception as exc:
-            self.log(f"El motor se detuvo: {exc}")
+            self.log(f"El motor se detuvo: {exc}", "error")
+
+    def _config_mtime(self):
+        if not self.config_path:
+            return None
+        try:
+            return Path(self.config_path).stat().st_mtime
+        except OSError:
+            return None
+
+    def _watch_config(self) -> None:
+        """Recarga el TOML solo cuando cambia en disco."""
+        last = self._config_mtime()
+        while not self._stop.is_set():
+            try:
+                interval = max(
+                    0.2,
+                    float(self.config.get("refresh", {}).get(
+                        "reload_check_interval_ms", 500)) / 1000.0,
+                )
+            except (TypeError, ValueError):
+                interval = 0.5
+            self._stop.wait(interval)
+            if not self.config_path:
+                continue
+            current = self._config_mtime()
+            if current is None or current == last:
+                continue
+            last = current
+            result = self._reload()
+            if result.get("ok"):
+                self.log("Configuracion recargada desde disco")
+            else:
+                self.log(f"Configuracion no valida: {result.get('error')}",
+                         "warn")
 
     def stop(self) -> None:
         self._stop.set()
@@ -205,12 +271,17 @@ class LcdDaemon:
         if problems:
             return {"ok": False, "error": "; ".join(problems)}
         self.config = merged
+        self._apply_log_settings()
         self.engine.set_config(merged)
         if self.config_path:
             try:
-                config_mod.save_config(self.config_path, merged)
-            except OSError as exc:
-                self.log(f"No se pudo guardar la configuracion: {exc}")
+                # Solo se reescribe si los datos cambian: asi los comentarios
+                # que hayas puesto a mano en el TOML no se pierden.
+                current = config_mod.load_config(self.config_path)
+                if current != merged:
+                    config_mod.save_config(self.config_path, merged)
+            except (OSError, ValueError) as exc:
+                self.log(f"No se pudo guardar la configuracion: {exc}", "warn")
         return {"ok": True, "status": self.status()}
 
     def _reload(self) -> dict:
@@ -224,8 +295,15 @@ class LcdDaemon:
         if problems:
             return {"ok": False, "error": "; ".join(problems)}
         self.config = fresh
+        self._apply_log_settings()
         self.engine.set_config(fresh)
         return {"ok": True, "status": self.status()}
+
+    def _apply_log_settings(self) -> None:
+        logging_cfg = self.config.get("logging", {}) or {}
+        if isinstance(self.log, Logger):
+            self.log.set_level(logging_cfg.get("level", "info"))
+            self.log.color = bool(logging_cfg.get("color", True))
 
     def status(self) -> dict:
         status = self.engine.status()

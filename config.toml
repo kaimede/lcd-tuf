@@ -1,48 +1,52 @@
+# Configuracion de lcd-tuf (ASUS TUF Gaming LC III 360 ARGB LCD, 0b05:1c7b)
+#
+# La escribe la GUI (lcd-tuf gui) o el daemon. Editala a mano si prefieres:
+# el daemon la recarga solo cuando cambia en disco.
+
 basedir = "config_dir"
 
 [device]
-vendor_id = 2821
-product_id = 7291
+vendor_id = 0x0b05
+product_id = 0x1c7b
 interface_init = 0
 interface_bulk = 1
 
+[logging]
+# debug | info | warn | error
+level = "info"
+color = true
+
 [source]
-path = "/home/luis/Documentos/lcd-tuf/screen.jpg"
+# Ruta de la imagen o GIF. Relativa al directorio de este fichero (basedir).
+path = "./screen.jpg"
+# Rotacion en grados: 0, 90, 180 o 270.
 rotate_degrees = 0
 
 [display]
+# image | gif | temps | overlay
 mode = "image"
+# Milisegundos entre re-envios de la imagen.
 interval_ms = 2000
+# Cada cuanto se vuelve a pintar el cuadro (temperaturas).
 refresh_interval_ms = 1000
-overlay_temps = false
+# Envia el JPEG sin convertir (debe ser 320x320 compatible).
 raw = false
-max_chunks = 39
 
 [dashboard]
-layout = "stack"
-render_interval_ms = 1000
+# 24h | 12h
 time_format = "24h"
+# celsius | fahrenheit
 temperature_unit = "celsius"
-
-[dashboard.acrylic]
-enabled = false
 
 [refresh]
 ack_timeout_ms = 2000
 retry_delay_ms = 2000
-init_on_connect = true
-interval_ms = 0
+# Cada cuanto el daemon comprueba si el TOML cambio en disco.
 reload_check_interval_ms = 500
 
 [daemon]
 socket_path = "/run/lcd-tuf/control.sock"
 preview_path = "/run/lcd-tuf/preview.png"
 runtime_dir = "/run/lcd-tuf"
+# Usuario que puede hablar con el socket de control (la GUI).
 control_user = "luis"
-
-[logging]
-level = "info"
-color = true
-
-[protocol]
-init_on_connect = true

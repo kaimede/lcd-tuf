@@ -18,6 +18,7 @@ from .protocol import (
     DeviceSession,
     find_devices,
     prepare_packets,
+    rebind_usbhid,
 )
 
 
@@ -45,6 +46,8 @@ class DisplayEngine:
         self._static_packets: list[bytes] | None = None
         self._frames: list[tuple[list[bytes], float]] = []
         self._base_image = None
+        self._live_cache: tuple[list[bytes], bytes] | None = None
+        self._live_cache_time = 0.0
 
         self.cycles = 0
         self.frames_sent = 0
@@ -89,6 +92,7 @@ class DisplayEngine:
             self._static_packets = None
             self._frames = []
             self._base_image = None
+            self._live_cache = None
             try:
                 if self.mode == "gif":
                     self._prepare_gif()
@@ -162,11 +166,27 @@ class DisplayEngine:
         with self._lock:
             if self.session and self.session.is_open:
                 return True
-            pid = int(self.config["device"]["product_id"])
+            device_cfg = self.config["device"]
+            pid = int(device_cfg["product_id"])
+            vid = int(device_cfg["vendor_id"])
             if self.init_override and self.bulk_override:
                 init_node, bulk_node = self.init_override, self.bulk_override
             else:
-                init_node, bulk_node = find_devices(pid)
+                init_node, bulk_node = find_devices(
+                    pid, vid,
+                    int(device_cfg["interface_init"]),
+                    int(device_cfg["interface_bulk"]),
+                )
+                if not init_node or not bulk_node:
+                    # Tras un suspend/resume el driver puede quedar desatado.
+                    rebound = rebind_usbhid(vid, pid)
+                    if rebound:
+                        self.log(f"Interfaces re-atadas a usbhid: {', '.join(rebound)}")
+                        init_node, bulk_node = find_devices(
+                            pid, vid,
+                            int(device_cfg["interface_init"]),
+                            int(device_cfg["interface_bulk"]),
+                        )
             if not init_node or not bulk_node:
                 self.last_error = "No se encontraron los nodos hidraw del LCD"
                 return False
@@ -198,28 +218,48 @@ class DisplayEngine:
     # ------------------------------------------------------------------
     # Envio
     # ------------------------------------------------------------------
-    def _render_live_frame(self) -> tuple[list[bytes], bytes] | None:
-        """Genera el cuadro actual de los modos vivos (temps / overlay)."""
+    def _render_live_frame(self):
+        """Genera el cuadro actual de los modos vivos (temps / overlay).
+
+        El render se cachea segun display.refresh_interval_ms: el cuadro se
+        reenvia cada intervalo, pero solo se vuelve a pintar cuando toca.
+        """
+        now = time.monotonic()
+        try:
+            refresh = max(0.2, float(self.config["display"].get(
+                "refresh_interval_ms", 1000)) / 1000.0)
+        except (TypeError, ValueError):
+            refresh = 1.0
+        if self._live_cache is not None and (now - self._live_cache_time) < refresh:
+            return self._live_cache
+
+        dashboard_cfg = self.config.get("dashboard", {}) or {}
+        unit = dashboard_cfg.get("temperature_unit", "celsius")
+        clock_format = dashboard_cfg.get("time_format", "24h")
+
         if self.mode == "temps":
-            image = dashboard.render_temps_card()
+            image = dashboard.render_temps_card(unit=unit, time_format=clock_format)
             png = self._tmpdir / "card.png"
             image.save(png)
             self._write_preview(png)
             jpeg = self._tmpdir / "card.jpg"
             imaging.convert_image(png, jpeg, self.rotate)
-            return prepare_packets(jpeg.read_bytes()), b""
-
-        if self.mode == "overlay":
+            result = (prepare_packets(jpeg.read_bytes()), b"")
+        elif self.mode == "overlay":
             base = self._base_image or dashboard.load_base_image(self._source())
-            image = dashboard.overlay_temps(base)
+            image = dashboard.overlay_temps(base, unit=unit)
             png = self._tmpdir / "overlay.png"
             image.save(png)
             self._write_preview(png)
             jpeg = self._tmpdir / "overlay.jpg"
             imaging.convert_image(png, jpeg, self.rotate)
-            return prepare_packets(jpeg.read_bytes()), b""
+            result = (prepare_packets(jpeg.read_bytes()), b"")
+        else:
+            return None
 
-        return None
+        self._live_cache = result
+        self._live_cache_time = now
+        return result
 
     def _begin_cycle(self) -> bool:
         """Envia el paquete de sesion: mantiene viva la pantalla."""

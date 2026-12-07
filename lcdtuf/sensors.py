@@ -102,5 +102,7 @@ def read_loadavg() -> tuple[float, float, float] | None:
         return None
 
 
-def read_clock() -> str:
+def read_clock(time_format: str = "24h") -> str:
+    if str(time_format).lower() in ("12h", "12"):
+        return time.strftime("%I:%M:%S %p")
     return time.strftime("%H:%M:%S")

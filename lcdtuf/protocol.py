@@ -85,7 +85,8 @@ def load_interface_number(device_dir: Path):
             return None
 
 
-def find_devices(pid: int = DEFAULT_PID, vid: int = VID):
+def find_devices(pid: int = DEFAULT_PID, vid: int = VID,
+                init_iface: int = 0, bulk_iface: int = 1):
     """Localiza los nodos hidraw de init y bulk del refrigerador.
 
     Devuelve (init_path, bulk_path); cada uno puede ser None.
@@ -104,11 +105,53 @@ def find_devices(pid: int = DEFAULT_PID, vid: int = VID):
             continue
         iface = load_interface_number(device_dir)
         devnode = Path("/dev") / entry.name
-        if iface == 0 and init_node is None:
+        if iface == init_iface and init_node is None:
             init_node = devnode
-        elif iface == 1 and bulk_node is None:
+        elif iface == bulk_iface and bulk_node is None:
             bulk_node = devnode
     return init_node, bulk_node
+
+
+def rebind_usbhid(vid: int = VID, pid: int = DEFAULT_PID) -> list[str]:
+    """Re-ata las interfaces HID del dispositivo al driver usbhid.
+
+    Tras un suspend/resume el kernel puede dejar las interfaces del
+    refrigerador desatadas, y entonces no aparecen los nodos hidraw.
+    Requiere root (el daemon corre como root).
+
+    Devuelve la lista de interfaces re-atadas.
+    """
+    devices = Path("/sys/bus/usb/devices")
+    driver = Path("/sys/bus/usb/drivers/usbhid")
+    bind_path = driver / "bind"
+    if not devices.exists() or not bind_path.exists():
+        return []
+    if os.geteuid() != 0:
+        return []
+
+    bound: list[str] = []
+    for dev in sorted(devices.iterdir()):
+        if not dev.is_dir() or ":" in dev.name:
+            continue
+        try:
+            dev_vid = (dev / "idVendor").read_text().strip().lower()
+            dev_pid = (dev / "idProduct").read_text().strip().lower()
+        except OSError:
+            continue
+        if dev_vid != f"{vid:04x}" or dev_pid != f"{pid:04x}":
+            continue
+        for iface in sorted(devices.glob(f"{dev.name}:*")):
+            if not iface.is_dir():
+                continue
+            if (driver / iface.name).exists():
+                continue  # ya esta atada
+            try:
+                with open(bind_path, "w") as fh:
+                    fh.write(iface.name)
+            except OSError:
+                continue
+            bound.append(iface.name)
+    return bound
 
 
 def prepare_packets(jpeg_data: bytes) -> list[bytes]:

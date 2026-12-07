@@ -84,23 +84,59 @@ historicos (`--gif`, `--temps`, `--overlay`, `--rotate`, `--once`, ...).
 
 ## Configuracion
 
-Todo vive en `config.toml`:
+Todo vive en `config.toml`. El daemon **lo recarga solo** cuando cambia en
+disco (`refresh.reload_check_interval_ms`), asi que puedes editarlo con el
+servidor en marcha:
 
 ```toml
-[display]
-mode = "image"        # image | gif | temps | overlay
-interval_ms = 2000    # milisegundos entre re-envios de la imagen fija
+basedir = "config_dir"   # base de las rutas relativas
+
+[device]
+vendor_id = 0x0b05
+product_id = 0x1c7b
+interface_init = 0
+interface_bulk = 1
 
 [source]
 path = "./screen.jpg"
 rotate_degrees = 0
 
+[display]
+mode = "image"             # image | gif | temps | overlay
+interval_ms = 2000         # ms entre re-envios
+refresh_interval_ms = 1000 # cada cuanto se vuelve a pintar
+raw = false
+
+[dashboard]
+time_format = "24h"        # 24h | 12h
+temperature_unit = "celsius" # celsius | fahrenheit
+
+[refresh]
+ack_timeout_ms = 2000
+retry_delay_ms = 2000
+reload_check_interval_ms = 500
+
 [daemon]
 socket_path = "/run/lcd-tuf/control.sock"
-control_user = "luis" # quien puede hablar con el socket
+control_user = "luis"      # quien puede hablar con el socket
+
+[logging]
+level = "info"            # debug | info | warn | error
 ```
 
 La GUI escribe este fichero cuando pulsas "Aplicar ahora".
+
+## Recuperacion automatica
+
+El daemon esta pensado para que no haya que tocar nada a mano:
+
+- Si desenchufas el refrigerador o se cuelga, reconecta solo cuando vuelve.
+- Tras un suspend/resume, el kernel puede dejar las interfaces HID sin driver y
+  los nodos `hidraw` desaparecen. El daemon lo detecta y **re-ata las
+  interfaces al driver `usbhid` por su cuenta** (por eso corre como root).
+- Si editas `config.toml` a mano, lo recarga sin reiniciar el servicio.
+- Si el TOML tiene un error de sintaxis, conserva la configuracion anterior y
+  avisa en el journal en vez de quedarse sin imagen.
 
 ## Como funciona
 
@@ -119,6 +155,9 @@ La GUI escribe este fichero cuando pulsas "Aplicar ahora".
   falta ffmpeg, pero el encoder de referencia es ffmpeg: ver
   `docs/protocol.md`).
 - `python-pillow` para el dashboard y la vista previa.
+- `python-tomlkit` (opcional) para que el daemon conserve los comentarios y
+  el formato al reescribir `config.toml`. Sin el, funciona igual pero el
+  fichero se regenera sin comentarios.
 - `gtk4` y `libadwaita` para la interfaz grafica.
 
 ## Tests

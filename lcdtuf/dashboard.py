@@ -66,19 +66,32 @@ def _fonts():
     }
 
 
-def _fmt_temp(value) -> str:
-    return f"{value}\u00b0C" if value is not None else "--\u00b0"
+def _to_fahrenheit(value: int) -> int:
+    return round(value * 9 / 5 + 32)
 
 
-def _fmt_temp_short(value) -> str:
-    return f"{value}\u00b0" if value is not None else "--\u00b0"
+def _fmt_temp(value, unit: str = "celsius") -> str:
+    if value is None:
+        return "--\u00b0"
+    if str(unit).lower() in ("f", "fahrenheit"):
+        return f"{_to_fahrenheit(value)}\u00b0F"
+    return f"{value}\u00b0C"
+
+
+def _fmt_temp_short(value, unit: str = "celsius") -> str:
+    if value is None:
+        return "--\u00b0"
+    if str(unit).lower() in ("f", "fahrenheit"):
+        return f"{_to_fahrenheit(value)}\u00b0"
+    return f"{value}\u00b0"
 
 
 def _fmt_percent(value) -> str:
     return f"{value:.0f}%" if value is not None else "--%"
 
 
-def render_temps_card(size: int = 320, extra: dict | None = None) -> "object":
+def render_temps_card(size: int = 320, extra: dict | None = None,
+                       unit: str = "celsius", time_format: str = "24h") -> "object":
     """Tarjeta 320x320 con CPU/GPU/NVMe, uso de CPU, memoria y hora."""
     Image, ImageDraw, ImageFont = _load_pil()
     fonts = _fonts()
@@ -94,7 +107,7 @@ def render_temps_card(size: int = 320, extra: dict | None = None) -> "object":
     memory = extra.get("memory")
     if memory is None:
         memory = sensors.read_memory()
-    clock = extra.get("clock") or sensors.read_clock()
+    clock = extra.get("clock") or sensors.read_clock(time_format)
 
     img = Image.new("RGB", (size, size), BG)
     draw = ImageDraw.Draw(img)
@@ -115,13 +128,13 @@ def render_temps_card(size: int = 320, extra: dict | None = None) -> "object":
     right_text(22, clock, fonts["chip"], ACCENT_CLK)
 
     center_text(92, "CPU", fonts["medium"], ACCENT_CPU)
-    center_text(150, _fmt_temp(cpu), fonts["big"], FG)
+    center_text(150, _fmt_temp(cpu, unit), fonts["big"], FG)
 
     draw.line([(24, 196), (size - 24, 196)], fill=(46, 52, 62), width=2)
 
     chips = [
-        ("GPU", _fmt_temp(gpu), ACCENT_GPU, 78),
-        ("NVME", _fmt_temp(nvme), ACCENT_NVME, 158),
+        ("GPU", _fmt_temp(gpu, unit), ACCENT_GPU, 78),
+        ("NVME", _fmt_temp(nvme, unit), ACCENT_NVME, 158),
         ("RAM", _fmt_percent((memory[0] / memory[1] * 100) if memory else None),
          ACCENT_MEM, 238),
         ("LOAD", _fmt_percent(cpu_usage), ACCENT_CLK, 318),
@@ -137,7 +150,8 @@ def render_temps_card(size: int = 320, extra: dict | None = None) -> "object":
     return img
 
 
-def overlay_temps(base_image, extra: dict | None = None) -> "object":
+def overlay_temps(base_image, extra: dict | None = None,
+                 unit: str = "celsius") -> "object":
     """Superpone una barra con las temperaturas sobre la imagen base."""
     Image, ImageDraw, ImageFont = _load_pil()
     fonts = _fonts()
@@ -152,9 +166,9 @@ def overlay_temps(base_image, extra: dict | None = None) -> "object":
         cpu_usage = sensors.read_cpu_usage()
 
     parts = [
-        f"CPU {_fmt_temp_short(cpu)}",
-        f"GPU {_fmt_temp_short(gpu)}",
-        f"NVMe {_fmt_temp_short(nvme)}",
+        f"CPU {_fmt_temp_short(cpu, unit)}",
+        f"GPU {_fmt_temp_short(gpu, unit)}",
+        f"NVMe {_fmt_temp_short(nvme, unit)}",
     ]
     if cpu_usage is not None:
         parts.append(f"LOAD {_fmt_percent(cpu_usage)}")

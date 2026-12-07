@@ -24,7 +24,7 @@ rotate_degrees = 0
 
 [display]
 # image | gif | temps | overlay
-mode = "image"
+mode = "temps"
 # Milisegundos entre re-envios de la imagen.
 interval_ms = 2000
 # Cada cuanto se vuelve a pintar el cuadro (temperaturas).

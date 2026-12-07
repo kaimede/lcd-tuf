@@ -51,6 +51,15 @@ def _load_pil():
     return Image, ImageDraw, ImageFont
 
 
+def _font_at(size: int, bold: bool = True):
+    """Carga una fuente del tamaño indicado (para ajustar textos largos)."""
+    _, _, ImageFont = _load_pil()
+    path = _find_font(FONT_CANDIDATES_BOLD if bold else FONT_CANDIDATES_REGULAR)
+    if path:
+        return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
+
+
 def _fonts():
     Image, ImageDraw, ImageFont = _load_pil()
     bold = _find_font(FONT_CANDIDATES_BOLD)
@@ -62,7 +71,7 @@ def _fonts():
         "big": mk(bold, 62) if bold else ImageFont.load_default(),
         "medium": mk(bold, 36) if bold else ImageFont.load_default(),
         "chip": mk(regular, 15) if regular else ImageFont.load_default(),
-        "chip_value": mk(bold, 30) if bold else ImageFont.load_default(),
+        "chip_value": mk(bold, 26) if bold else ImageFont.load_default(),
     }
 
 
@@ -124,28 +133,30 @@ def render_temps_card(size: int = 320, extra: dict | None = None,
         h = box[3] - box[1]
         draw.text((size - 18 - w, y - h // 2), text, font=font, fill=fill)
 
-    center_text(22, "MONITOR", fonts["label"], MUTED)
-    right_text(22, clock, fonts["chip"], ACCENT_CLK)
+    center_text(20, "MONITOR", fonts["label"], MUTED)
+    right_text(20, clock, fonts["chip"], ACCENT_CLK)
 
-    center_text(92, "CPU", fonts["medium"], ACCENT_CPU)
-    center_text(150, _fmt_temp(cpu, unit), fonts["big"], FG)
+    center_text(82, "CPU", fonts["medium"], ACCENT_CPU)
+    center_text(138, _fmt_temp(cpu, unit), fonts["big"], FG)
 
-    draw.line([(24, 196), (size - 24, 196)], fill=(46, 52, 62), width=2)
+    draw.line([(24, 186), (size - 24, 186)], fill=(46, 52, 62), width=2)
 
+    # Cuadricula 2x2: label encima, valor debajo. Las columnas van a 80 y 240
+    # para que ningun texto se salga de los 320 px ni se solape con el vecino.
     chips = [
-        ("GPU", _fmt_temp(gpu, unit), ACCENT_GPU, 78),
-        ("NVME", _fmt_temp(nvme, unit), ACCENT_NVME, 158),
+        ("GPU", _fmt_temp(gpu, unit), ACCENT_GPU, 80, 200, 218),
+        ("NVME", _fmt_temp(nvme, unit), ACCENT_NVME, 240, 200, 218),
         ("RAM", _fmt_percent((memory[0] / memory[1] * 100) if memory else None),
-         ACCENT_MEM, 238),
-        ("LOAD", _fmt_percent(cpu_usage), ACCENT_CLK, 318),
+         ACCENT_MEM, 80, 252, 270),
+        ("LOAD", _fmt_percent(cpu_usage), ACCENT_CLK, 240, 252, 270),
     ]
-    for label, value, color, cx in chips:
+    for label, value, color, cx, label_y, value_y in chips:
         box = draw.textbbox((0, 0), label, font=fonts["chip"])
         w = box[2] - box[0]
-        draw.text((cx - w // 2, 208), label, font=fonts["chip"], fill=MUTED)
+        draw.text((cx - w // 2, label_y), label, font=fonts["chip"], fill=MUTED)
         box = draw.textbbox((0, 0), value, font=fonts["chip_value"])
         w = box[2] - box[0]
-        draw.text((cx - w // 2, 228), value, font=fonts["chip_value"], fill=color)
+        draw.text((cx - w // 2, value_y), value, font=fonts["chip_value"], fill=color)
 
     return img
 
@@ -178,10 +189,24 @@ def overlay_temps(base_image, extra: dict | None = None,
     overlay = Image.new("RGBA", (320, 320), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    box = draw.textbbox((0, 0), text, font=fonts["chip"])
-    th = box[3] - box[1]
     pad_x = 12
     pad_y = 6
+    available = 320 - 2 * pad_x
+
+    # El texto se ajusta al ancho disponible: con valores grandes (NVMe a
+    # 104 grados o la carga al 100%) no cabia y se salia de la pantalla.
+    font = fonts["chip"]
+    size = 18
+    while size > 11:
+        font = _font_at(size, bold=False)
+        box = draw.textbbox((0, 0), text, font=font)
+        if (box[2] - box[0]) <= available:
+            break
+        size -= 1
+    box = draw.textbbox((0, 0), text, font=font)
+    tw = box[2] - box[0]
+    th = box[3] - box[1]
+
     bar_bottom = 320 - 8
     bar_top = bar_bottom - th - 2 * pad_y
     draw.rounded_rectangle(
@@ -189,7 +214,7 @@ def overlay_temps(base_image, extra: dict | None = None,
         radius=10,
         fill=(0, 0, 0, 165),
     )
-    draw.text((pad_x, bar_top + pad_y - box[1]), text, font=fonts["chip"],
+    draw.text(((320 - tw) // 2, bar_top + pad_y - box[1]), text, font=font,
               fill=(255, 255, 255, 255))
     return Image.alpha_composite(base, overlay).convert("RGB")
 

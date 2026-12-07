@@ -146,6 +146,47 @@ class TestDashboardUnits(unittest.TestCase):
         self.assertRegex(sensors.read_clock("12h"), r"^\d{2}:\d{2}:\d{2} (AM|PM)$")
 
 
+class TestLayout(unittest.TestCase):
+    """El texto no puede salirse de los 320 px de la pantalla."""
+
+    def _text_width(self, text, font):
+        from PIL import Image, ImageDraw
+
+        draw = ImageDraw.Draw(Image.new("RGB", (320, 320)))
+        box = draw.textbbox((0, 0), text, font=font)
+        return box[2] - box[0]
+
+    def test_card_chips_fit_in_their_cell(self):
+        fonts = dashboard._fonts()
+        valores = ["104\u00b0C", "--\u00b0C", "100%", "--%", "113\u00b0F"]
+        for valor in valores:
+            ancho = self._text_width(valor, fonts["chip_value"])
+            self.assertLessEqual(
+                ancho, 150,
+                f"el valor {valor!r} ({ancho}px) no cabe en su celda")
+
+    def test_overlay_text_fits_the_bar(self):
+        from PIL import Image, ImageDraw
+
+        draw = ImageDraw.Draw(Image.new("RGB", (320, 320)))
+        casos = [
+            "CPU 46\u00b0   GPU 40\u00b0   NVMe 31\u00b0   LOAD 38%",
+            "CPU 104\u00b0   GPU 88\u00b0   NVMe 104\u00b0   LOAD 100%",
+            "CPU --\u00b0   GPU --\u00b0   NVMe --\u00b0   LOAD 0%",
+        ]
+        for texto in casos:
+            tam = 18
+            while tam > 11:
+                fuente = dashboard._font_at(tam, bold=False)
+                if self._text_width(texto, fuente) <= 320 - 24:
+                    break
+                tam -= 1
+            ancho = self._text_width(texto, fuente)
+            self.assertLessEqual(
+                ancho, 320 - 24,
+                f"el texto {texto!r} ({ancho}px) no cabe en la barra")
+
+
 class TestUsbRebind(unittest.TestCase):
     def test_rebind_is_callable(self):
         from lcdtuf import protocol

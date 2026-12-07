@@ -1,127 +1,131 @@
 # LCD TUF Gaming LC III 360 ARGB LCD - Control en CachyOS
 
-Script para mostrar imágenes en la pantalla LCD del refrigerador
-ASUS TUF Gaming LC III 360 ARGB LCD (USB `0b05:1c7b`) desde Linux.
+Control del LCD del refrigerador ASUS TUF Gaming LC III 360 ARGB
+(USB `0b05:1c7b`) desde Linux, con **interfaz grafica GTK4**, un **daemon
+systemd** que mantiene la pantalla siempre encendida y la CLI original.
 
-## Archivos
+## Como queda
 
-| Archivo | Descripcion |
-|---|---|
-| `lcd-show.py` | Script principal. Python puro, sin dependencias de terceros. Usa `ffmpeg` (ya instalado) para convertir la imagen a un JPEG 320x320 compatible con la pantalla. |
-| `screen.jpg` | Imagen de prueba (320x320). |
-| `cyber-punk.gif` | GIF animado de ejemplo para el modo `--gif` (320x320). |
-| `config.toml` | Configuracion de referencia (formato del repo `lcdd`). |
-| `docs/protocol.md` | Protocolo USB invertido (formato de paquetes HID) + verificaciones en este equipo. |
-| `docs/rust-service.md` | Diseno del servicio (referencia). |
-| `docs/README-lcdd.md` | README del proyecto `lcdd` que sirvio de base. |
-| `docs/TROUBLESHOOTING.md` | Guia de problemas conocidos y soluciones. |
+| Capa | Fichero | Que hace |
+|---|---|---|
+| Protocolo | `lcdtuf/protocol.py` | Paquetes HID, descubrimiento del dispositivo, ack |
+| Imagen | `lcdtuf/imaging.py` | Conversion a JPEG 320x320 compatible, cuadros de GIF |
+| Sensores | `lcdtuf/sensors.py` | Temperaturas, CPU, memoria (solo `/proc` y `/sys`) |
+| Dashboard | `lcdtuf/dashboard.py` | Tarjeta de temperaturas y barra superpuesta |
+| Motor | `lcdtuf/engine.py` | Prepara y envia, reconecta solo, mantiene viva la pantalla |
+| Daemon | `lcdtuf/daemon.py` | Servicio con socket UNIX de control |
+| GUI | `lcdtuf/gui.py` | Panel de control GTK4 + Adwaita |
+| CLI | `lcdtuf/cli.py` | `show`, `daemon`, `gui`, `status`, `stop`, `doctor` |
 
-## Requisitos previos
+El nucleo no depende de la interfaz: la CLI, el daemon y la GUI comparten el
+mismo motor de envio.
 
-El kernel debe tener las interfaces del refrigerador atadas al driver `usbhid`.
-Si `lsusb -t` muestra `Driver=[none]` (ocurre tras errores de suspend/resume),
-re-ata el driver:
-
-```bash
-echo -n "8-10:1.0" | sudo tee /sys/bus/usb/drivers/usbhid/bind
-echo -n "8-10:1.1" | sudo tee /sys/bus/usb/drivers/usbhid/bind
-```
-
-Verifica que existen los nodos:
+## Instalacion
 
 ```bash
-ls /dev/hidraw8 /dev/hidraw9
+sudo ./scripts/install.sh
 ```
 
-## Uso
+Eso instala el servicio systemd `lcd-tuf.service` (como root, porque abrir
+`/dev/hidraw*` lo requiere), lo habilita al arranque y añade el acceso
+"LCD TUF" al menu de aplicaciones.
 
-Mostrar la imagen de prueba de forma continua (déjalo corriendo):
+Para desinstalarlo:
 
 ```bash
-sudo python3 ~/Documentos/lcd-tuf/lcd-show.py ~/Documentos/lcd-tuf/screen.jpg
+sudo ./scripts/uninstall.sh
 ```
 
-Mostrar tu propia imagen o foto:
+### Permisos del dispositivo
+
+El servicio corre como root, asi que no hace falta sudo para el uso normal.
+Si prefieres no usar root, instala una regla udev:
 
 ```bash
-sudo python3 ~/Documentos/lcd-tuf/lcd-show.py /ruta/a/tu/foto.png
+echo 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1c7b", TAG+="uaccess"' \
+  | sudo tee /etc/udev/rules.d/70-lcd-tuf.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-Subir una sola vez (la pantalla se borra a los pocos segundos):
+## Interfaz grafica
 
 ```bash
-sudo python3 ~/Documentos/lcd-tuf/lcd-show.py ~/Documentos/lcd-tuf/screen.jpg --once
+./lcd-tuf gui
 ```
 
-Opciones utiles: `--interval <segundos>` (intervalo de re-envio, por defecto 2),
-`--raw` (enviar el JPEG tal cual, sin convertir en ffmpeg),
-`--rotate <grados>` (rotar 0/90/180/270, util para fotos al reves).
+- Vista previa 320x320 de **lo que se esta enviando** ahora mismo.
+- Modo: imagen fija, GIF animado, temperaturas o imagen con temperaturas.
+- Selector de imagen/GIF, rotacion 0/90/180/270 e intervalo de re-envio.
+- Temperaturas en vivo de CPU, GPU y NVMe.
+- Estado del daemon: nodos hidraw, envios, ack, uptime.
+- Botones: **Aplicar ahora**, **Pausar/Reanudar envio**, **Iniciar/Detener servicio**.
 
-### Animaciones (GIF)
+La GUI no abre el dispositivo: habla con el daemon por un socket UNIX en
+`/run/lcd-tuf/control.sock` (propietario: el usuario de
+`[daemon] control_user`). Si el daemon esta parado, la GUI guarda la
+configuracion y muestra una vista previa local.
 
-Mostrar un GIF animado de forma continua:
+## CLI
 
 ```bash
-sudo python3 ~/Documentos/lcd-tuf/lcd-show.py animacion.gif --gif
+./lcd-tuf doctor                 # comprueba entorno, dispositivo y permisos
+./lcd-tuf show screen.jpg        # envia la imagen en bucle (foreground)
+./lcd-tuf show --once            # envia una vez y sale
+./lcd-tuf show anim.gif --gif    # reproduce un GIF
+./lcd-tuf show --temps           # solo temperaturas
+./lcd-tuf show foto.jpg --overlay
+./lcd-tuf status                 # estado del daemon
+./lcd-tuf stop                   # detiene el daemon
+./lcd-tuf daemon                 # ejecuta el daemon en primer plano
 ```
 
-Una sola vuelta de la animacion:
+Tambien funciona el script antiguo `lcd-show.py` con los mismos flags
+historicos (`--gif`, `--temps`, `--overlay`, `--rotate`, `--once`, ...).
 
-```bash
-sudo python3 ~/Documentos/lcd-tuf/lcd-show.py animacion.gif --gif --once
+## Configuracion
+
+Todo vive en `config.toml`:
+
+```toml
+[display]
+mode = "image"        # image | gif | temps | overlay
+interval_ms = 2000    # milisegundos entre re-envios de la imagen fija
+
+[source]
+path = "./screen.jpg"
+rotate_degrees = 0
+
+[daemon]
+socket_path = "/run/lcd-tuf/control.sock"
+control_user = "luis" # quien puede hablar con el socket
 ```
 
-Notas del modo `--gif`:
-
-- La duracion de cada cuadro se toma del propio GIF (rango `0.05`-`2.0` s).
-- El ultimo cuadro usa el intervalo medio entre cuadros en lugar de la duracion
-  total del GIF, para que la animacion no se detenga 1-2 s al cerrar cada vuelta.
-- El script reenvia el paquete de sesion al inicio de cada vuelta para que el
-  replay no se detenga.
-- El dispositivo no confirma todos los cuadros rapidos; el aviso
-  `No ack from device (non-fatal, continuing...)` es informativo, no un fallo.
-- `--rotate` tambien se aplica a los cuadros del GIF.
-- No se puede combinar con `--raw`.
-
-### Temperatura del equipo (modo `--temps`)
-
-Mostrar en vivo las temperaturas de CPU, GPU y NVMe (sin archivo de imagen):
-
-```bash
-sudo python3 ~/Documentos/lcd-tuf/lcd-show.py --temps --interval 1
-```
-
-- `--interval 1` actualiza el dato cada segundo (por defecto son 2 s).
-- Las temperaturas se leen de `/sys/class/hwmon` (k10temp para CPU AMD,
-  amdgpu para GPU, nvme para el disco) y no requieren `lm_sensors`.
-- Requiere Pillow (`python3 -m pip install pillow` en caso de faltar) para
-  dibujar la tarjeta; ffmpeg sigue haciendo la conversion a JPEG.
-- Sensor ausente se muestra como `--`.
-- No se puede combinar con `--gif` ni `--raw`.
-
-### Temperatura superpuesta sobre una imagen (`--overlay`)
-
-Mostrar tu imagen o foto con las temperaturas CPU/GPU/NVMe en vivo en la
-esquina inferior:
-
-```bash
-sudo python3 ~/Documentos/lcd-tuf/lcd-show.py 1273320.jpg --overlay --interval 1
-```
-
-- `--rotate` tambien se aplica a la imagen de fondo.
-- Requiere Pillow igual que `--temps`. No combina con `--temps`, `--gif` ni
-  `--raw`.
-- La barra de texto se ajusta al alto de la linea (mas compacta), con el texto
-  centrado verticalmente y un margen de 8 px al borde inferior de la pantalla.
+La GUI escribe este fichero cuando pulsas "Aplicar ahora".
 
 ## Como funciona
 
 - Se envia un paquete de "sesion" de 440 bytes (interfaz 0). Hay que
-  reenviarlo periodicamente para que la pantalla no "se duerma".
+  reenviarlo al inicio de cada ciclo para que la pantalla no "se duerma".
 - La imagen se convierte a JPEG 320x320 (marca conocida como compatible) y se
   parte en paquetes HID de 1024 bytes (cabecera de 4 bytes + datos, interfaz 1).
-- La pantalla se borra si no recibe datos: hay que re-enviar la imagen de forma
-  continua (por eso el bucle).
+- La pantalla se borra si no recibe datos: por eso el daemon re-envia la
+  imagen de forma continua (por defecto cada 2 s).
+- El daemon reconecta solo si el refrigerador se desconecta o se re-enumera.
+
+## Requisitos
+
+- Python 3.11+ (usa `tomllib`), sin dependencias de terceros en el nucleo.
+- `ffmpeg` y `ffprobe` para convertir imagenes (Pillow es el respaldo si
+  falta ffmpeg, pero el encoder de referencia es ffmpeg: ver
+  `docs/protocol.md`).
+- `python-pillow` para el dashboard y la vista previa.
+- `gtk4` y `libadwaita` para la interfaz grafica.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ## Reconocimiento
 
@@ -130,18 +134,10 @@ repositorio [`lcdd`](https://github.com/BeiyanYunyi/lcdd), que invertio el
 protocolo USB de la pantalla (paquetes HID, init de 440 bytes, ack de 16
 bytes, JPEG 320x320) mediante capturas del software de ASUS.
 
-- El `script lcd-show.py` es una reimplementacion propia en Python puro, no
-  un fork ni binario compilado de `lcdd`.
+- El runtime es una reimplementacion propia en Python, no un fork ni binario
+  compilado de `lcdd`.
 - `docs/protocol.md` y `docs/rust-service.md` contienen documentacion original
-  de `lcdd` (el protocolo en `protocol.md` y el diseno del servicio en
-  `rust-service.md`), conservada con su reconocimiento.
+  de `lcdd`, conservada con su reconocimiento.
 - El repositorio `lcdd` fue eliminado tras documentar el protocolo; no se
   ejecuto codigo de terceros en ningun momento.
 - ASUS y toda la parte del protocolo son de sus respectivos autores.
-
-## Detalles verificados en este equipo
-
-- VID/PID propio de esta unidad: `0b05:1c7b` (el repo `lcdd` usa `1ca9`).
-- Interfaz 0: paquete init de 440 bytes -> `/dev/hidraw8`.
-- Interfaz 1: imagen 1024 bytes + ack de 16 bytes -> `/dev/hidraw9`.
-- Confirmado: la pantalla NO guarda la ultima imagen (se borra sin software).

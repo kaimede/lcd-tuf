@@ -1,0 +1,17 @@
+[Unit]
+Description=LCD TUF - mantiene la pantalla del refrigerador ASUS TUF encendida
+After=multi-user.target
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO__
+ExecStart=/usr/bin/python3 -m lcdtuf --config __REPO__/config.toml daemon
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=__REPO__
+Restart=always
+RestartSec=3
+RuntimeDirectory=lcd-tuf
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,353 @@
+"""Motor de envio: mantiene viva la pantalla LCD.
+
+Es la pieza compartida por la CLI, el daemon y la GUI. No depende de ninguna
+interfaz grafica y se puede usar de forma sincrona (un envio) o continua.
+"""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from . import dashboard, imaging
+from .config import resolve_source_path
+from .protocol import (
+    DeviceSession,
+    find_devices,
+    prepare_packets,
+)
+
+
+class DisplayEngine:
+    """Prepara el contenido y lo envia al refrigerador de forma continua."""
+
+    def __init__(self, config: dict, config_path: Path | str | None = None,
+                 preview_path: Path | str | None = None, logger=None):
+        self.config = config
+        self.config_path = Path(config_path) if config_path else None
+        self.preview_path = Path(preview_path) if preview_path else None
+        self.log = logger or (lambda message: None)
+
+        self._lock = threading.RLock()
+        self._tmp = tempfile.TemporaryDirectory(prefix="lcdtuf-")
+        self._tmpdir = Path(self._tmp.name)
+
+        self.session: DeviceSession | None = None
+        self.init_node: Path | None = None
+        self.bulk_node: Path | None = None
+        self.connected = False
+        self.init_override: Path | None = None
+        self.bulk_override: Path | None = None
+
+        self._static_packets: list[bytes] | None = None
+        self._frames: list[tuple[list[bytes], float]] = []
+        self._base_image = None
+
+        self.cycles = 0
+        self.frames_sent = 0
+        self.last_ack: bool | None = None
+        self.last_ack_time: float | None = None
+        self.last_error: str | None = None
+        self.content_error: str | None = None
+        self.started_at = time.time()
+        self.paused = False
+        self._force_cycle = threading.Event()
+
+    # ------------------------------------------------------------------
+    # Configuracion
+    # ------------------------------------------------------------------
+    def set_config(self, config: dict) -> None:
+        with self._lock:
+            self.config = config
+            self.prepare()
+
+    @property
+    def mode(self) -> str:
+        return self.config["display"]["mode"]
+
+    @property
+    def rotate(self) -> int:
+        return int(self.config["source"]["rotate_degrees"])
+
+    @property
+    def interval(self) -> float:
+        return max(0.05, self.config["display"]["interval_ms"] / 1000.0)
+
+    @property
+    def ack_timeout(self) -> float:
+        return max(0.0, self.config["refresh"]["ack_timeout_ms"] / 1000.0)
+
+    # ------------------------------------------------------------------
+    # Preparacion del contenido
+    # ------------------------------------------------------------------
+    def prepare(self) -> None:
+        """Construye los paquetes segun el modo configurado."""
+        with self._lock:
+            self._static_packets = None
+            self._frames = []
+            self._base_image = None
+            try:
+                if self.mode == "gif":
+                    self._prepare_gif()
+                elif self.mode == "image":
+                    self._prepare_image()
+                elif self.mode == "overlay":
+                    self._prepare_overlay_base()
+                self.content_error = None
+            except Exception as exc:
+                self.content_error = str(exc)
+                self.log(f"Error preparando contenido: {exc}")
+
+    def _source(self) -> Path:
+        return resolve_source_path(self.config, self.config_path)
+
+    def _prepare_image(self) -> None:
+        source = self._source()
+        if not source.exists():
+            raise FileNotFoundError(f"No existe la imagen: {source}")
+        out = self._tmpdir / "screen.jpg"
+        if self.config["display"].get("raw"):
+            data = source.read_bytes()
+        else:
+            imaging.convert_image(source, out, self.rotate)
+            data = out.read_bytes()
+        self._static_packets = prepare_packets(data)
+        self._write_preview(out if out.exists() else source)
+
+    def _prepare_overlay_base(self) -> None:
+        source = self._source()
+        if not source.exists():
+            raise FileNotFoundError(f"No existe la imagen: {source}")
+        self._base_image = dashboard.load_base_image(source)
+
+    def _prepare_gif(self) -> None:
+        source = self._source()
+        if not source.exists():
+            raise FileNotFoundError(f"No existe el GIF: {source}")
+        frames = imaging.extract_gif_frames(source, self._tmpdir, self.rotate)
+        if not frames:
+            raise ValueError("El GIF no contiene cuadros")
+        self._frames = [(prepare_packets(path.read_bytes()), delay)
+                        for path, delay in frames]
+
+    def _write_preview(self, image_path: Path) -> None:
+        """Guarda una copia PNG de lo que se envia, para la vista previa."""
+        if not self.preview_path:
+            return
+        try:
+            from PIL import Image
+
+            self.preview_path.parent.mkdir(parents=True, exist_ok=True)
+            with Image.open(image_path) as im:
+                im.convert("RGB").save(self.preview_path, format="PNG")
+            self._relax_preview_permissions()
+        except Exception:
+            pass
+
+    def _relax_preview_permissions(self) -> None:
+        import os
+        try:
+            os.chmod(self.preview_path, 0o644)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------
+    # Dispositivo
+    # ------------------------------------------------------------------
+    def connect(self) -> bool:
+        """Abre (o reabre) la sesion con el refrigerador."""
+        with self._lock:
+            if self.session and self.session.is_open:
+                return True
+            pid = int(self.config["device"]["product_id"])
+            if self.init_override and self.bulk_override:
+                init_node, bulk_node = self.init_override, self.bulk_override
+            else:
+                init_node, bulk_node = find_devices(pid)
+            if not init_node or not bulk_node:
+                self.last_error = "No se encontraron los nodos hidraw del LCD"
+                return False
+            try:
+                session = DeviceSession(init_node, bulk_node)
+                session.open()
+            except OSError as exc:
+                self.last_error = f"No se pudo abrir el dispositivo: {exc}"
+                return False
+            self.session = session
+            self.init_node = init_node
+            self.bulk_node = bulk_node
+            self.connected = True
+            self.last_error = None
+            self.log(f"Conectado: init={init_node} bulk={bulk_node}")
+            return True
+
+    def disconnect(self) -> None:
+        with self._lock:
+            if self.session:
+                self.session.close()
+            self.session = None
+            self.connected = False
+
+    def close(self) -> None:
+        self.disconnect()
+        self._tmp.cleanup()
+
+    # ------------------------------------------------------------------
+    # Envio
+    # ------------------------------------------------------------------
+    def _render_live_frame(self) -> tuple[list[bytes], bytes] | None:
+        """Genera el cuadro actual de los modos vivos (temps / overlay)."""
+        if self.mode == "temps":
+            image = dashboard.render_temps_card()
+            png = self._tmpdir / "card.png"
+            image.save(png)
+            self._write_preview(png)
+            jpeg = self._tmpdir / "card.jpg"
+            imaging.convert_image(png, jpeg, self.rotate)
+            return prepare_packets(jpeg.read_bytes()), b""
+
+        if self.mode == "overlay":
+            base = self._base_image or dashboard.load_base_image(self._source())
+            image = dashboard.overlay_temps(base)
+            png = self._tmpdir / "overlay.png"
+            image.save(png)
+            self._write_preview(png)
+            jpeg = self._tmpdir / "overlay.jpg"
+            imaging.convert_image(png, jpeg, self.rotate)
+            return prepare_packets(jpeg.read_bytes()), b""
+
+        return None
+
+    def _begin_cycle(self) -> bool:
+        """Envia el paquete de sesion: mantiene viva la pantalla."""
+        if not self.session or not self.session.is_open:
+            return False
+        try:
+            self.session.send_init()
+            return True
+        except OSError as exc:
+            self.last_error = f"Error enviando la sesion: {exc}"
+            self.disconnect()
+            return False
+
+    def _send_packets(self, packets: list[bytes], ack_timeout: float) -> bool:
+        if not self.session or not self.session.is_open:
+            return False
+        try:
+            return self.session.send(packets, send_init=False, ack_timeout=ack_timeout)
+        except OSError as exc:
+            self.last_error = f"Error de escritura: {exc}"
+            self.disconnect()
+            return False
+
+    def send_cycle(self) -> bool:
+        """Envia un ciclo completo (imagen estatica o todos los cuadros del GIF)."""
+        with self._lock:
+            if not self._begin_cycle():
+                return False
+            if self.mode in ("temps", "overlay"):
+                live = self._render_live_frame()
+                if live is None:
+                    return False
+                packets, _ = live
+                ok = self._send_packets(packets, self.ack_timeout)
+                self._record(ok)
+                return ok
+
+            if self.mode == "gif":
+                if not self._frames:
+                    self.prepare()
+                if not self._frames:
+                    return False
+                ok = True
+                for packets, delay in self._frames:
+                    frame_ok = self._send_packets(packets, 0.0)
+                    ok = ok or frame_ok
+                    self._record(frame_ok)
+                    time.sleep(delay)
+                return ok
+
+            if not self._static_packets:
+                self.prepare()
+            if not self._static_packets:
+                return False
+            ok = self._send_packets(self._static_packets, self.ack_timeout)
+            self._record(ok)
+            return ok
+
+    def _record(self, ok: bool) -> None:
+        self.frames_sent += 1
+        self.last_ack = ok
+        if ok:
+            self.last_ack_time = time.time()
+
+    # ------------------------------------------------------------------
+    # Bucle continuo
+    # ------------------------------------------------------------------
+    def run(self, stop_event: threading.Event) -> None:
+        """Bucle principal: reconecta, envia y mantiene la pantalla viva."""
+        retry_delay = max(0.5, self.config["refresh"]["retry_delay_ms"] / 1000.0)
+        self.prepare()
+        while not stop_event.is_set():
+            if self.paused:
+                stop_event.wait(0.5)
+                continue
+            if self._force_cycle.is_set():
+                self._force_cycle.clear()
+            if not self.connect():
+                stop_event.wait(retry_delay)
+                continue
+            try:
+                self.send_cycle()
+                self.cycles += 1
+            except Exception as exc:
+                self.last_error = str(exc)
+                self.log(f"Error en el ciclo de envio: {exc}")
+                self.disconnect()
+            if self.mode == "gif":
+                continue
+            stop_event.wait(self.interval)
+
+    def request_cycle(self) -> None:
+        self._force_cycle.set()
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = paused
+        if not paused:
+            self._force_cycle.set()
+
+    # ------------------------------------------------------------------
+    # Estado
+    # ------------------------------------------------------------------
+    def status(self) -> dict:
+        from . import sensors
+
+        temps = sensors.read_temps()
+        if self.paused:
+            state = "paused"
+        elif self.connected:
+            state = "running"
+        else:
+            state = "disconnected"
+        return {
+            "state": state,
+            "connected": self.connected,
+            "paused": self.paused,
+            "init_node": str(self.init_node) if self.init_node else None,
+            "bulk_node": str(self.bulk_node) if self.bulk_node else None,
+            "mode": self.mode,
+            "source": str(self._source()),
+            "rotate": self.rotate,
+            "cycles": self.cycles,
+            "frames_sent": self.frames_sent,
+            "last_ack": self.last_ack,
+            "last_error": self.last_error,
+            "content_error": self.content_error,
+            "uptime_s": round(time.time() - self.started_at, 1),
+            "temps": temps,
+            "preview": str(self.preview_path) if self.preview_path else None,
+            "ffmpeg": imaging.ffmpeg_available(),
+        }

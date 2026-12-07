@@ -1,0 +1,500 @@
+"""Interfaz grafica GTK4 + Adwaita para el LCD del ASUS TUF.
+
+La GUI es un panel de control del daemon: no abre /dev/hidraw directamente
+(necesita root), si que le pide al daemon que cambie lo que se envia.
+Si el daemon no esta corriendo, la GUI guarda la configuracion y muestra una
+vista previa local.
+"""
+
+from __future__ import annotations
+
+import copy
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+
+from . import config as config_mod  # noqa: E402
+from . import dashboard, imaging  # noqa: E402
+from .client import ControlClient, DaemonUnavailable  # noqa: E402
+
+APP_ID = "dev.luis.lcdtuf"
+SERVICE_NAME = "lcd-tuf.service"
+
+MODE_LABELS = ["Imagen fija", "GIF animado", "Temperaturas", "Imagen + temperaturas"]
+MODE_VALUES = ["image", "gif", "temps", "overlay"]
+ROTATION_LABELS = ["0\u00b0", "90\u00b0", "180\u00b0", "270\u00b0"]
+ROTATION_VALUES = [0, 90, 180, 270]
+
+
+def _mono_label(text: str = "") -> Gtk.Label:
+    label = Gtk.Label(label=text)
+    label.add_css_class("monospace")
+    label.set_xalign(1.0)
+    return label
+
+
+class LcdWindow(Adw.ApplicationWindow):
+    def __init__(self, application, config_path: Path):
+        super().__init__(application=application)
+        self.config_path = Path(config_path)
+        self.config = config_mod.load_config(self.config_path)
+        self.client = ControlClient(self._socket_path())
+        self.daemon_online = False
+        self.status: dict = {}
+        self.service_unit = "lcd-tuf.service"
+
+        self.set_title("LCD TUF")
+        self.set_default_size(460, 860)
+
+        self._build_ui()
+        self._load_config_into_widgets()
+        GLib.timeout_add_seconds(1, self._poll_status)
+
+    # ------------------------------------------------------------------
+    # Utilidades
+    # ------------------------------------------------------------------
+    def _socket_path(self) -> str:
+        daemon_cfg = self.config.get("daemon", {}) or {}
+        return str(daemon_cfg.get("socket_path") or "/run/lcd-tuf/control.sock")
+
+    def _source_path(self) -> Path:
+        return config_mod.resolve_source_path(self.config, self.config_path)
+
+    # ------------------------------------------------------------------
+    # Interfaz
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        self.banner = Adw.Banner()
+        self.banner.set_revealed(False)
+
+        header = Adw.HeaderBar()
+        window_title = Adw.WindowTitle(
+            title="LCD TUF",
+            subtitle="ASUS TUF Gaming LC III 360 ARGB",
+        )
+        header.set_title_widget(window_title)
+
+        page = Adw.PreferencesPage()
+
+        # --- Vista previa -------------------------------------------------
+        preview_group = Adw.PreferencesGroup(title="Vista previa")
+        self.preview = Gtk.Picture()
+        self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.preview.set_size_request(320, 320)
+        self.preview.set_can_shrink(True)
+        self.preview.set_alternative_text("Vista previa de la pantalla LCD")
+        self.preview.set_tooltip_text("Lo que se envia al LCD ahora mismo")
+
+        preview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        preview_box.set_halign(Gtk.Align.CENTER)
+        preview_box.append(self.preview)
+        self.preview_caption = Gtk.Label(label="Sin vista previa")
+        self.preview_caption.add_css_class("dim-label")
+        self.preview_caption.set_wrap(True)
+        self.preview_caption.set_justify(Gtk.Justification.CENTER)
+        preview_box.append(self.preview_caption)
+        preview_group.add(preview_box)
+        page.add(preview_group)
+
+        # --- Dispositivo --------------------------------------------------
+        device_group = Adw.PreferencesGroup(title="Dispositivo")
+        self.status_row = Adw.ActionRow(title="Estado")
+        self.status_value = _mono_label("consultando...")
+        self.status_row.add_suffix(self.status_value)
+        device_group.add(self.status_row)
+
+        self.nodes_row = Adw.ActionRow(title="Nodos hidraw")
+        self.nodes_value = _mono_label("-")
+        self.nodes_row.add_suffix(self.nodes_value)
+        device_group.add(self.nodes_row)
+
+        self.uptime_row = Adw.ActionRow(title="Envios / uptime")
+        self.uptime_value = _mono_label("-")
+        self.uptime_row.add_suffix(self.uptime_value)
+        device_group.add(self.uptime_row)
+
+        self.ack_row = Adw.ActionRow(title="Ultimo ack")
+        self.ack_value = _mono_label("-")
+        self.ack_row.add_suffix(self.ack_value)
+        device_group.add(self.ack_row)
+        page.add(device_group)
+
+        # --- Contenido ----------------------------------------------------
+        content_group = Adw.PreferencesGroup(title="Contenido")
+
+        self.mode_row = Adw.ComboRow(title="Modo",
+                                     model=Gtk.StringList.new(MODE_LABELS))
+        self.mode_row.connect("notify::selected", self._on_widget_changed)
+        content_group.add(self.mode_row)
+
+        self.image_row = Adw.ActionRow(
+            title="Imagen o GIF",
+            subtitle=str(self._source_path()),
+        )
+        choose_button = Gtk.Button(label="Elegir...")
+        choose_button.set_valign(Gtk.Align.CENTER)
+        choose_button.connect("clicked", self._on_choose_file)
+        self.image_row.add_suffix(choose_button)
+        self.image_row.set_activatable_widget(choose_button)
+        content_group.add(self.image_row)
+
+        self.rotate_row = Adw.ComboRow(title="Rotacion",
+                                       model=Gtk.StringList.new(ROTATION_LABELS))
+        self.rotate_row.connect("notify::selected", self._on_widget_changed)
+        content_group.add(self.rotate_row)
+
+        self.interval_row = Adw.ActionRow(
+            title="Intervalo de re-envio",
+            subtitle="Segundos entre envios de la imagen fija",
+        )
+        self.interval_spin = Gtk.SpinButton.new_with_range(0.1, 120.0, 0.5)
+        self.interval_spin.set_valign(Gtk.Align.CENTER)
+        self.interval_spin.connect("value-changed", self._on_widget_changed)
+        self.interval_row.add_suffix(self.interval_spin)
+        content_group.add(self.interval_row)
+        page.add(content_group)
+
+        # --- Temperaturas -------------------------------------------------
+        temp_group = Adw.PreferencesGroup(title="Temperaturas en vivo")
+        self.temp_rows = {}
+        for key, name in (("k10temp", "CPU"), ("amdgpu", "GPU"), ("nvme", "NVMe")):
+            row = Adw.ActionRow(title=name)
+            value = _mono_label("--")
+            row.add_suffix(value)
+            temp_group.add(row)
+            self.temp_rows[key] = value
+        page.add(temp_group)
+
+        # --- Acciones -----------------------------------------------------
+        action_group = Adw.PreferencesGroup(title="Acciones")
+
+        self.apply_button = Gtk.Button(label="Aplicar ahora")
+        self.apply_button.add_css_class("suggested-action")
+        self.apply_button.set_halign(Gtk.Align.CENTER)
+        self.apply_button.connect("clicked", self._on_apply)
+        action_group.add(self.apply_button)
+
+        self.pause_button = Gtk.Button(label="Pausar envio")
+        self.pause_button.set_halign(Gtk.Align.CENTER)
+        self.pause_button.connect("clicked", self._on_pause)
+        action_group.add(self.pause_button)
+
+        self.service_button = Gtk.Button(label="Iniciar servicio")
+        self.service_button.set_halign(Gtk.Align.CENTER)
+        self.service_button.connect("clicked", self._on_service)
+        action_group.add(self.service_button)
+        page.add(action_group)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(header)
+        toolbar.set_content(page)
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        content.append(self.banner)
+        content.append(toolbar)
+
+        self.toasts = Adw.ToastOverlay()
+        self.toasts.set_child(content)
+        self.set_content(self.toasts)
+
+    # ------------------------------------------------------------------
+    # Configuracion <-> widgets
+    # ------------------------------------------------------------------
+    def _load_config_into_widgets(self) -> None:
+        mode = self.config["display"]["mode"]
+        if mode not in MODE_VALUES:
+            mode = "image"
+        self.mode_row.set_selected(MODE_VALUES.index(mode))
+        rotate = int(self.config["source"]["rotate_degrees"])
+        if rotate not in ROTATION_VALUES:
+            rotate = 0
+        self.rotate_row.set_selected(ROTATION_VALUES.index(rotate))
+        self.interval_spin.set_value(
+            max(0.1, min(120.0, self.config["display"]["interval_ms"] / 1000.0))
+        )
+        self.image_row.set_subtitle(str(self._source_path()))
+        self._update_mode_visibility()
+
+    def _on_widget_changed(self, *args) -> None:
+        self._update_mode_visibility()
+
+    def _update_mode_visibility(self) -> None:
+        mode = MODE_VALUES[self.mode_row.get_selected()]
+        needs_image = mode in ("image", "gif", "overlay")
+        self.image_row.set_sensitive(needs_image)
+        self.interval_row.set_sensitive(mode in ("image", "overlay", "gif"))
+
+    def _build_payload(self) -> dict:
+        payload = copy.deepcopy(self.config)
+        mode = MODE_VALUES[self.mode_row.get_selected()]
+        payload["display"]["mode"] = mode
+        payload["display"]["overlay_temps"] = mode == "overlay"
+        payload["display"]["interval_ms"] = int(self.interval_spin.get_value() * 1000)
+        payload["source"]["rotate_degrees"] = ROTATION_VALUES[
+            self.rotate_row.get_selected()
+        ]
+        payload["source"]["path"] = str(self._source_path())
+        return payload
+
+    # ------------------------------------------------------------------
+    # Acciones
+    # ------------------------------------------------------------------
+    def _on_choose_file(self, button) -> None:
+        dialog = Gtk.FileChooserNative(
+            title="Elige una imagen o GIF",
+            transient_for=self,
+            action=Gtk.FileChooserAction.OPEN,
+            accept_label="Usar",
+            cancel_label="Cancelar",
+        )
+        file_filter = Gtk.FileFilter()
+        file_filter.set_name("Imagenes y GIF")
+        file_filter.add_pixbuf_formats()
+        file_filter.add_mime_type("image/gif")
+        dialog.set_filter(file_filter)
+        dialog.connect("response", self._on_file_chosen)
+        dialog.show()
+
+    def _on_file_chosen(self, dialog, response) -> None:
+        if response == Gtk.ResponseType.ACCEPT:
+            gfile = dialog.get_file()
+            if gfile is not None:
+                path = gfile.get_path()
+                if path:
+                    self.config["source"]["path"] = path
+                    self.image_row.set_subtitle(path)
+                    self._render_local_preview()
+        dialog.destroy()
+
+    def _on_apply(self, button) -> None:
+        payload = self._build_payload()
+        problems = config_mod.validate_config(payload)
+        if problems:
+            self._show_error("; ".join(problems))
+            return
+        self.config = payload
+        if self.daemon_online:
+            try:
+                response = self.client.request({"cmd": "apply", "config": payload})
+            except DaemonUnavailable:
+                self.daemon_online = False
+                response = {"ok": False, "error": "El daemon se desconecto"}
+            if not response.get("ok"):
+                self._show_error(response.get("error", "Error desconocido"))
+                return
+            self._toast("Cambios aplicados al LCD")
+        else:
+            try:
+                config_mod.save_config(self.config_path, payload)
+            except OSError as exc:
+                self._show_error(f"No se pudo guardar: {exc}")
+                return
+            self._toast("Guardado. El daemon esta detenido: no se envia nada.")
+        self._render_local_preview()
+
+    def _on_pause(self, button) -> None:
+        if not self.daemon_online:
+            self._toast("El daemon no esta corriendo")
+            return
+        paused = bool(self.status.get("paused"))
+        try:
+            self.client.request({"cmd": "resume" if paused else "pause"})
+        except DaemonUnavailable as exc:
+            self._show_error(str(exc))
+            return
+        self._toast("Envio reanudado" if paused else "Envio pausado")
+
+    def _on_service(self, button) -> None:
+        action = "stop" if self.daemon_online else "start"
+        self._toast(f"Ejecutando systemctl {action} (pide contrasena)...")
+        threading.Thread(target=self._run_service, args=(action,), daemon=True).start()
+
+    def _run_service(self, action: str) -> None:
+        try:
+            result = subprocess.run(
+                ["pkexec", "systemctl", action, SERVICE_NAME],
+                capture_output=True, text=True, timeout=90,
+            )
+            ok = result.returncode == 0
+            message = (result.stderr or result.stdout or "").strip()
+        except Exception as exc:
+            ok, message = False, str(exc)
+        GLib.idle_add(self._on_service_result, action, ok, message)
+
+    def _on_service_result(self, action, ok, message) -> bool:
+        if ok:
+            self._toast(f"Servicio {action}: listo")
+        else:
+            self._show_error(f"systemctl {action} fallo: {message[:200]}")
+        return False
+
+    # ------------------------------------------------------------------
+    # Estado
+    # ------------------------------------------------------------------
+    def _poll_status(self) -> bool:
+        try:
+            response = self.client.request({"cmd": "status"})
+            self.daemon_online = True
+            self.status = response.get("status", {}) or {}
+        except DaemonUnavailable:
+            self.daemon_online = False
+            self.status = {}
+        self._update_status_widgets()
+        return GLib.SOURCE_CONTINUE
+
+    def _update_status_widgets(self) -> None:
+        if not self.daemon_online:
+            self.status_value.set_text("daemon detenido")
+            self.nodes_value.set_text("-")
+            self.uptime_value.set_text("-")
+            self.ack_value.set_text("-")
+            self.pause_button.set_label("Pausar envio")
+            self.pause_button.set_sensitive(False)
+            self.service_button.set_label("Iniciar servicio")
+            self.service_button.remove_css_class("destructive-action")
+            self.banner.set_revealed(False)
+            self._render_local_preview()
+            return
+
+        status = self.status
+        state = status.get("state", "?")
+        self.status_value.set_text(state)
+        self.nodes_value.set_text(
+            f"{Path(str(status.get('init_node') or '-')).name} / "
+            f"{Path(str(status.get('bulk_node') or '-')).name}"
+        )
+        self.uptime_value.set_text(
+            f"{status.get('frames_sent', 0)} envios - "
+            f"{int(status.get('uptime_s', 0) // 60)} min"
+        )
+        ack = status.get("last_ack")
+        self.ack_value.set_text("recibido" if ack else ("sin ack" if ack is not None else "-"))
+
+        paused = bool(status.get("paused"))
+        self.pause_button.set_label("Reanudar envio" if paused else "Pausar envio")
+        self.pause_button.set_sensitive(True)
+        self.service_button.set_label("Detener servicio")
+        self.service_button.add_css_class("destructive-action")
+
+        temps = status.get("temps") or {}
+        for key, label in self.temp_rows.items():
+            value = temps.get(key)
+            label.set_text(f"{value}\u00b0C" if value is not None else "--")
+
+        error = status.get("last_error")
+        if error:
+            self.banner.set_title(f"Error del daemon: {error}")
+            self.banner.set_revealed(True)
+        else:
+            self.banner.set_revealed(False)
+
+        self._refresh_preview_from_status()
+
+    # ------------------------------------------------------------------
+    # Vista previa
+    # ------------------------------------------------------------------
+    def _refresh_preview_from_status(self) -> None:
+        preview = self.status.get("preview")
+        if not preview:
+            self._render_local_preview()
+            return
+        path = Path(preview)
+        if not path.exists():
+            self._render_local_preview()
+            return
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return
+        if mtime == getattr(self, "_preview_mtime", None):
+            return
+        self._preview_mtime = mtime
+        self._set_texture(path)
+
+    def _render_local_preview(self) -> None:
+        if self.daemon_online:
+            return
+        mode = MODE_VALUES[self.mode_row.get_selected()]
+        tmp = Path(tempfile.gettempdir()) / "lcd-tuf-preview"
+        tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            if mode == "temps":
+                image = dashboard.render_temps_card()
+                target = tmp / "card.png"
+                image.save(target)
+            elif mode == "overlay":
+                base = dashboard.load_base_image(self._source_path())
+                image = dashboard.overlay_temps(base)
+                target = tmp / "overlay.png"
+                image.save(target)
+            else:
+                source = self._source_path()
+                if not source.exists():
+                    self.preview_caption.set_text(f"No existe: {source}")
+                    return
+                target = tmp / "preview.png"
+                if mode == "gif":
+                    frames = imaging.extract_gif_frames(source, tmp)
+                    if frames:
+                        target = tmp / "preview.png"
+                else:
+                    imaging.convert_image(source, tmp / "preview.jpg")
+                    from PIL import Image
+
+                    with Image.open(tmp / "preview.jpg") as im:
+                        im.convert("RGB").save(target)
+            self._set_texture(target)
+        except Exception as exc:
+            self.preview_caption.set_text(f"Vista previa no disponible: {exc}")
+
+    def _set_texture(self, path: Path) -> None:
+        try:
+            texture = Gdk.Texture.new_from_filename(str(path))
+        except Exception:
+            return
+        self.preview.set_paintable(texture)
+        self.preview_caption.set_text(str(path))
+
+    # ------------------------------------------------------------------
+    # Avisos
+    # ------------------------------------------------------------------
+    def _toast(self, message: str) -> None:
+        self.toasts.add_toast(Adw.Toast.new(message))
+
+    def _show_error(self, message: str) -> None:
+        self.banner.set_title(message)
+        self.banner.set_revealed(True)
+        self.toasts.add_toast(Adw.Toast.new(message))
+
+
+class LcdApplication(Adw.Application):
+    def __init__(self, config_path: Path):
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.config_path = Path(config_path)
+
+    def do_activate(self) -> None:
+        window = LcdWindow(self, self.config_path)
+        window.present()
+
+
+def run_gui(config_path: Path | str | None = None) -> int:
+    if config_path is None:
+        from .cli import find_config
+
+        config_path = find_config()
+    app = LcdApplication(Path(config_path))
+    return app.run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    sys.exit(run_gui())

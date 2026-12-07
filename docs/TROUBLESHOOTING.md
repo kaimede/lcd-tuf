@@ -63,3 +63,26 @@ El dispositivo confirma el primer envio de cada sesion y luego no responde a
 los cuadros rapidos. Es informativo: los cuadros si se dibujan. Para silenciar
 las primeras 3 lineas de aviso se pueden ajustar `failures <= 3` en
 `lcd-show.py`, o usar `--ack-timeout 0` para no esperar confirmacion.
+## La interfaz grafica no abre el dispositivo
+
+Es normal: la GUI no abre `/dev/hidraw*`, solo habla con el daemon por el
+socket `/run/lcd-tuf/control.sock`. Si el daemon no esta corriendo, la GUI lo
+indica ("daemon detenido") y el boton "Iniciar servicio" lo arranca (pide
+contrasena). El servicio systemd corre como root justamente para poder abrir
+los nodos del refrigerador.
+
+## El servicio no arranca
+
+```bash
+systemctl status lcd-tuf
+journalctl -u lcd-tuf -n 50
+```
+
+Causas habituales: `config.toml` con error de sintaxis (compruebalo con
+`./lcd-tuf doctor`), o un `[source] path` que no existe.
+
+## El socket no existe
+
+El daemon lo crea en `[daemon] socket_path` (`/run/lcd-tuf/control.sock` por
+defecto). El directorio `/run/lcd-tuf` lo crea la unidad systemd
+(`RuntimeDirectory=lcd-tuf`).

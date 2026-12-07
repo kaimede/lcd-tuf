@@ -1,0 +1,263 @@
+"""Daemon que mantiene el LCD encendido y expone un socket de control.
+
+El daemon corre como root (necesario para abrir /dev/hidrawN) y escucha en un
+socket UNIX dentro de runtime_dir. La GUI y la CLI se comunican con el usando
+JSON delimitado por saltos de linea.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import config as config_mod
+from .engine import DisplayEngine
+
+DEFAULT_RUNTIME_DIR = "/run/lcd-tuf"
+
+
+def _log(message: str) -> None:
+    print(f"[lcd-tuf] {message}", flush=True)
+
+
+class LcdDaemon:
+    def __init__(self, config: dict, config_path: Path | str | None = None,
+                 socket_path: Path | str | None = None,
+                 preview_path: Path | str | None = None,
+                 runtime_dir: Path | str | None = None, logger=_log):
+        self.config = config
+        self.config_path = Path(config_path) if config_path else None
+        daemon_cfg = config.get("daemon", {})
+        self.runtime_dir = Path(runtime_dir or daemon_cfg.get("runtime_dir")
+                                or DEFAULT_RUNTIME_DIR)
+        self.socket_path = Path(socket_path or daemon_cfg.get("socket_path")
+                                or self.runtime_dir / "control.sock")
+        self.preview_path = Path(preview_path or daemon_cfg.get("preview_path")
+                                 or self.runtime_dir / "preview.png")
+        self.log = logger
+        self.engine = DisplayEngine(config, self.config_path, self.preview_path,
+                                     logger=self.log)
+        self._stop = threading.Event()
+        self._server: socket.socket | None = None
+        self._threads: list[threading.Thread] = []
+
+    # ------------------------------------------------------------------
+    # Ciclo de vida
+    # ------------------------------------------------------------------
+    def start(self) -> None:
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.runtime_dir, 0o755)
+        except OSError:
+            pass
+        self._start_control_server()
+        thread = threading.Thread(target=self._engine_loop, name="engine",
+                                  daemon=True)
+        thread.start()
+        self._threads.append(thread)
+        self.log(f"Daemon iniciado. Socket: {self.socket_path}")
+
+    def _engine_loop(self) -> None:
+        try:
+            self.engine.run(self._stop)
+        except Exception as exc:
+            self.log(f"El motor se detuvo: {exc}")
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._server is not None:
+            try:
+                self._server.close()
+            except OSError:
+                pass
+        self.engine.close()
+        try:
+            if self.socket_path.exists():
+                self.socket_path.unlink()
+        except OSError:
+            pass
+        self.log("Daemon detenido")
+
+    def wait(self) -> None:
+        try:
+            while not self._stop.is_set():
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            self.stop()
+
+    # ------------------------------------------------------------------
+    # Socket de control
+    # ------------------------------------------------------------------
+    def _start_control_server(self) -> None:
+        if self.socket_path.exists():
+            try:
+                self.socket_path.unlink()
+            except OSError:
+                pass
+        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(self.socket_path))
+        server.listen(8)
+        server.settimeout(0.5)
+        self._server = server
+        self._apply_socket_permissions()
+        thread = threading.Thread(target=self._accept_loop, name="control",
+                                  daemon=True)
+        thread.start()
+        self._threads.append(thread)
+
+    def _apply_socket_permissions(self) -> None:
+        """Deja el socket accesible solo por el usuario configurado."""
+        user = (self.config.get("daemon", {}) or {}).get("control_user") or ""
+        try:
+            if user:
+                import pwd
+
+                entry = pwd.getpwnam(user)
+                os.chown(self.socket_path, entry.pw_uid, -1)
+                os.chmod(self.socket_path, 0o660)
+                return
+        except (KeyError, OSError) as exc:
+            self.log(f"No se pudo ajustar el propietario del socket: {exc}")
+        try:
+            os.chmod(self.socket_path, 0o666)
+        except OSError:
+            pass
+
+    def _accept_loop(self) -> None:
+        while not self._stop.is_set() and self._server is not None:
+            try:
+                conn, _ = self._server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_client, args=(conn,),
+                             daemon=True).start()
+
+    def _handle_client(self, conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(10.0)
+            try:
+                data = b""
+                while b"\n" not in data:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                    if len(data) > 1_000_000:
+                        break
+                raw = data.decode("utf-8", "replace").strip()
+                if not raw:
+                    return
+                try:
+                    request = json.loads(raw.splitlines()[0])
+                except json.JSONDecodeError:
+                    self._reply(conn, {"ok": False, "error": "JSON invalido"})
+                    return
+                response = self._dispatch(request)
+                self._reply(conn, response)
+            except (OSError, socket.timeout) as exc:
+                self.log(f"Error en el socket de control: {exc}")
+
+    def _reply(self, conn: socket.socket, payload: dict) -> None:
+        try:
+            conn.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------
+    # Comandos
+    # ------------------------------------------------------------------
+    def _dispatch(self, request: dict) -> dict:
+        cmd = request.get("cmd", "")
+        if cmd == "ping":
+            return {"ok": True, "pid": os.getpid()}
+        if cmd == "status":
+            return {"ok": True, "status": self.status()}
+        if cmd == "apply":
+            return self._apply(request.get("config") or {})
+        if cmd == "reload":
+            return self._reload()
+        if cmd == "pause":
+            self.engine.set_paused(True)
+            return {"ok": True}
+        if cmd == "resume":
+            self.engine.set_paused(False)
+            return {"ok": True}
+        if cmd == "cycle":
+            self.engine.request_cycle()
+            return {"ok": True}
+        if cmd == "shutdown":
+            threading.Thread(target=self._stop.set, daemon=True).start()
+            return {"ok": True}
+        return {"ok": False, "error": f"Comando desconocido: {cmd}"}
+
+    def _apply(self, payload: dict) -> dict:
+        merged = config_mod._deep_merge(self.config, payload)
+        problems = config_mod.validate_config(merged)
+        if problems:
+            return {"ok": False, "error": "; ".join(problems)}
+        self.config = merged
+        self.engine.set_config(merged)
+        if self.config_path:
+            try:
+                config_mod.save_config(self.config_path, merged)
+            except OSError as exc:
+                self.log(f"No se pudo guardar la configuracion: {exc}")
+        return {"ok": True, "status": self.status()}
+
+    def _reload(self) -> dict:
+        if not self.config_path:
+            return {"ok": False, "error": "El daemon no tiene fichero de configuracion"}
+        try:
+            fresh = config_mod.load_config(self.config_path)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        problems = config_mod.validate_config(fresh)
+        if problems:
+            return {"ok": False, "error": "; ".join(problems)}
+        self.config = fresh
+        self.engine.set_config(fresh)
+        return {"ok": True, "status": self.status()}
+
+    def status(self) -> dict:
+        status = self.engine.status()
+        status["pid"] = os.getpid()
+        status["config_path"] = str(self.config_path) if self.config_path else None
+        status["socket_path"] = str(self.socket_path)
+        status["config"] = self.config
+        return status
+
+
+def run_daemon(config_path: Path | str | None = None,
+               socket_path: Path | str | None = None) -> int:
+    """Arranca el daemon en primer plano (usado por systemd)."""
+    try:
+        config = config_mod.load_config(config_path)
+    except ValueError as exc:
+        _log(f"Error de configuracion: {exc}")
+        return 2
+
+    daemon = LcdDaemon(config, config_path, socket_path)
+    daemon.start()
+
+    def handle_signal(signum, frame):
+        _log(f"Senal {signum} recibida, cerrando...")
+        daemon.stop()
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    daemon.wait()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run_daemon())

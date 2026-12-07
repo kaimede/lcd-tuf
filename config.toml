@@ -1,22 +1,26 @@
 basedir = "config_dir"
 
 [device]
-vendor_id = 0x0b05
-product_id = 0x1c7b
+vendor_id = 2821
+product_id = 7291
 interface_init = 0
 interface_bulk = 1
 
-[logging]
-level = "info"
-color = true
-
 [source]
-path = "./screen.jpg"
+path = "/home/luis/Documentos/lcd-tuf/screen.jpg"
 rotate_degrees = 0
 
+[display]
+mode = "image"
+interval_ms = 2000
+refresh_interval_ms = 1000
+overlay_temps = false
+raw = false
+max_chunks = 39
+
 [dashboard]
-render_interval_ms = 1000
 layout = "stack"
+render_interval_ms = 1000
 time_format = "24h"
 temperature_unit = "celsius"
 
@@ -24,10 +28,21 @@ temperature_unit = "celsius"
 enabled = false
 
 [refresh]
-interval_ms = 0
 ack_timeout_ms = 2000
-retry_delay_ms = 1000
+retry_delay_ms = 2000
+init_on_connect = true
+interval_ms = 0
 reload_check_interval_ms = 500
 
+[daemon]
+socket_path = "/run/lcd-tuf/control.sock"
+preview_path = "/run/lcd-tuf/preview.png"
+runtime_dir = "/run/lcd-tuf"
+control_user = "luis"
+
+[logging]
+level = "info"
+color = true
+
 [protocol]
-init_on_connect = false
+init_on_connect = true

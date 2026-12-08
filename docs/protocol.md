@@ -1,10 +1,17 @@
 # Protocolo USB del LCD del ASUS TUF Gaming LC III 360 ARGB
 
 Estas notas describen como se le habla al panel LCD por USB. Todo lo que
-aparece aqui se verifico en hardware real o se dedujo de la captura de trafico
-publicada por el proyecto [`lcdd`](https://github.com/BeiyanYunyi/lcdd), cuyo
-autor desaparecio el repositorio tras documentar el protocolo. La
-implementacion de este proyecto es propia y esta escrita desde cero.
+aparece aqui se verifico en hardware real o se dedujo de capturas de trafico
+publicadas por la comunidad:
+
+- [`lcdd`](https://github.com/BeiyanYunyi/lcdd) de **BeiyanYunyi**: el
+  paquete de sesion, el formato de las cabeceras de los chunks y el comando
+  de ffmpeg que produce un JPEG compatible.
+- [`usb-rea`](https://github.com/emirmrkaljevic/usb-rea) de **emirmrkaljevic**:
+  un caso de estudio con una captura USBPcap real de este mismo modelo, del
+  que sale el detalle del byte de brillo.
+
+La implementacion de este proyecto es propia y esta escrita desde cero.
 
 Cuando un dato no esta totalmente aclarado se deja como observacion cruda en
 lugar de inventar una explicacion.
@@ -50,6 +57,30 @@ control de la captura es solo lectura de descriptores estandar.
 
 Sirve para abrir una sesion antes de mandar imagen. Un unico paquete de este
 tipo es suficiente para arrancar.
+
+### El byte 4 es el brillo
+
+El quinto byte del paquete de sesion es el **brillo del panel en
+porcentaje**:
+
+| Valor | Brillo |
+|---|---|
+| `0x00` | 0 % (apagado) |
+| `0x32` | 50 % |
+| `0x64` | 100 % |
+
+Esto se deduce de las capturas USB del software de ASUS: los cuatro
+escrituras de 440 bytes que aparecen en la captura cambian solo ese byte
+(`00`, `32`, `64`, `64`) y coinciden con el brillo que se estaba
+eligiendo en ese momento en la interfaz del programa.
+
+Verificado tambien en este equipo: el panel acepta el byte con cualquier
+valor entre 0 y 100 sin dar error, y el cambio se aplica al instante.
+
+La consecuencia practica es que **el brillo se cambia reenviando el paquete
+de sesion**, sin necesidad de reiniciar nada ni de tocar el contenido que se
+esta mostrando. En este proyecto es la clave `display.brightness` y el
+slider "Brillo del panel" de la GUI.
 
 Detalle importante discovered probando: **hay que reenviarlo cada cierto
 tiempo**. Si se manda una sola vez, el panel se "duerme": la animacion se

@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 #!/usr/bin/env python3
 """Envoltorio retrocompatible del antiguo lcd-show.py.
 

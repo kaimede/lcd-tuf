@@ -4,6 +4,9 @@ Usa Pillow (no ffmpeg) para componer; el JPEG final lo produce el encoder
 compatible (ver imaging.convert_image).
 """
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 from pathlib import Path

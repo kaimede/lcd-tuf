@@ -3,6 +3,9 @@
     python3 -m unittest discover -s tests -v
 """
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 import sys
 import tempfile
 import unittest
@@ -19,6 +22,7 @@ from lcdtuf.protocol import (
     INIT_PACKET,
     MAX_CHUNKS,
     PAYLOAD_LEN,
+    build_init_packet,
     prepare_packets,
 )
 
@@ -29,6 +33,18 @@ class TestProtocol(unittest.TestCase):
     def test_init_packet(self):
         self.assertEqual(len(INIT_PACKET), INIT_LEN)
         self.assertEqual(INIT_PACKET[:5], bytes([0x12, 0x01, 0x00, 0x80, 0x64]))
+
+    def test_build_init_packet_brightness(self):
+        # El byte 4 del init es el brillo en porcentaje.
+        self.assertEqual(build_init_packet(50)[4], 0x32)
+        self.assertEqual(build_init_packet(0)[4], 0x00)
+        self.assertEqual(build_init_packet(100)[4], 0x64)
+        self.assertEqual(build_init_packet(100)[:4], bytes([0x12, 0x01, 0x00, 0x80]))
+        self.assertEqual(len(build_init_packet(50)), INIT_LEN)
+
+    def test_build_init_packet_clamps(self):
+        self.assertEqual(build_init_packet(-10)[4], 0)
+        self.assertEqual(build_init_packet(999)[4], 100)
 
     def test_ack_signature(self):
         self.assertEqual(len(ACK_SIGNATURE), 16)

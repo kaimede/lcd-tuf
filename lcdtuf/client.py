@@ -10,9 +10,12 @@ from pathlib import Path
 class DaemonUnavailable(RuntimeError):
     """El daemon no esta escuchando."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 
 class ControlClient:
-    def __init__(self, socket_path: Path | str, timeout: float = 5.0):
+    def __init__(self, socket_path: Path | str, timeout: float = 30.0):
         self.socket_path = str(socket_path)
         self.timeout = timeout
 

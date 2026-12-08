@@ -55,7 +55,8 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 - Vista previa 320x320 de **lo que se esta enviando** ahora mismo.
 - Modo: imagen fija, GIF animado, temperaturas o imagen con temperaturas.
-- Selector de imagen/GIF, rotacion 0/90/180/270 e intervalo de re-envio.
+- Selector de imagen/GIF, rotacion 0/90/180/270, intervalo de re-envio y
+  **slider de brillo** (0-100).
 - Temperaturas en vivo de CPU, GPU y NVMe.
 - Estado del daemon: nodos hidraw, envios, ack, uptime.
 - Botones: **Aplicar ahora**, **Pausar/Reanudar envio**, **Iniciar/Detener servicio**.
@@ -74,6 +75,7 @@ configuracion y muestra una vista previa local.
 ./lcd-tuf show anim.gif --gif    # reproduce un GIF
 ./lcd-tuf show --temps           # solo temperaturas
 ./lcd-tuf show foto.jpg --overlay
+./lcd-tuf show foto.jpg --brightness 40
 ./lcd-tuf status                 # estado del daemon
 ./lcd-tuf stop                   # detiene el daemon
 ./lcd-tuf daemon                 # ejecuta el daemon en primer plano
@@ -106,6 +108,7 @@ mode = "image"             # image | gif | temps | overlay
 interval_ms = 2000         # ms entre re-envios
 refresh_interval_ms = 1000 # cada cuanto se vuelve a pintar
 raw = false
+brightness = 100         # brillo del panel (0-100)
 
 [dashboard]
 time_format = "24h"        # 24h | 12h
@@ -142,6 +145,8 @@ El daemon esta pensado para que no haya que tocar nada a mano:
 
 - Se envia un paquete de "sesion" de 440 bytes (interfaz 0). Hay que
   reenviarlo al inicio de cada ciclo para que la pantalla no "se duerma".
+- Ese mismo paquete lleva el **brillo** en su byte 4 (0-100), asi que se puede
+  cambiar en caliente sin reiniciar nada.
 - La imagen se convierte a JPEG 320x320 (marca conocida como compatible) y se
   parte en paquetes HID de 1024 bytes (cabecera de 4 bytes + datos, interfaz 1).
 - La pantalla se borra si no recibe datos: por eso el daemon re-envia la
@@ -178,25 +183,66 @@ python3 -m unittest discover -s tests -v
 - [`docs/README-lcdd.md`](docs/README-lcdd.md): de donde viene el
   conocimiento del protocolo y que parte es reimplementacion propia.
 
+## Hardware compatible
+
+| Panel | VID:PID | Estado |
+|---|---|---|
+| ASUS TUF Gaming LC III 360 ARGB **LCD** | `0b05:1c7b` | **Probado en hardware real** |
+| ASUS TUF Gaming LC III 360 ARGB (sin LCD) | `0b05:1c7b` | Sin panel que controlar |
+| ASUS TUF Gaming LC III 360 ARGB **LCD White** | `0b05:1c7b` | Mismo protocolo |
+
+El panel es el del ASUS TUF Gaming LC III 360 ARGB con pantalla LCD (2,8").
+El PID `0x1c7b` corresponde a este modelo; las capturas publicadas por la
+comunidad usaban `0x1ca9`, que es el mismo protocolo sobre otra variante.
+
+Si tienes otro panel de ASUS y te funciona, abre un issue con tu
+`VID:PID` (`lsusb`).
+
+## Estado del soporte en Linux
+
+- `liquidctl` **no soporta todavia** el LCD de este modelo: su documentacion
+  lista la pantalla de los ASUS Ryujin III como "not yet supported" y hay un
+  issue abierto pidiendo soporte para este panel exacto
+  ([liquidctl#936](https://github.com/liquidctl/liquidctl/issues/936)).
+- [`usb-rea`](https://github.com/emirmrkaljevic/usb-rea) tiene un caso de
+  estudio de este dispositivo a partir de una captura USBPcap real.
+- [`lcdd`](https://github.com/BeiyanYunyi/lcdd) documento el protocolo por
+  primera vez, pero esta bajo AGPL-3.0 y parece abandonado (ultimo commit en
+  septiembre de 2026).
+
+Este proyecto es una implementacion independiente y completa de ese mismo
+protocolo: daemon, GUI, dashboard de temperaturas y control de brillo.
+
 ## Reconocimiento
 
-Este proyecto no seria posible sin el trabajo de **BeiyanYunyi** y su
-repositorio [`lcdd`](https://github.com/BeiyanYunyi/lcdd), que invertio el
-protocolo USB de la pantalla (paquetes HID, init de 440 bytes, ack de 16
-bytes, JPEG 320x320) mediante capturas del software de ASUS.
+Este proyecto no seria posible sin el trabajo de la comunidad que hizo
+publico el protocolo:
+
+- **BeiyanYunyi** — [`lcdd`](https://github.com/BeiyanYunyi/lcdd): el paquete
+  de sesion de 440 bytes, las cabeceras de los chunks, la constante del ack y
+  el comando de ffmpeg que produce un JPEG compatible.
+- **emirmrkaljevic** — [`usb-rea`](https://github.com/emirmrkaljevic/usb-rea):
+  el caso de estudio con una captura real de este panel, del que sale el
+  detalle de que el byte 4 del paquete de sesion es el **brillo**.
+- **Flying-Flat** — el issue #936 de liquidctl, con capturas USBPcap propias y
+  un prototipo en Rust.
 
 - El runtime es una reimplementacion propia en Python, no un fork ni binario
   compilado de `lcdd`.
-- De `lcdd` solo se reutiliza el conocimiento factual del protocolo. Los
-  documentos de `docs/` estan reescritos desde cero, con las mismas
-  observaciones tecnicas y su reconocimiento.
-- El repositorio `lcdd` fue eliminado tras documentar el protocolo; no se
-  ejecuto codigo de terceros en ningun momento.
+- De `lcdd` solo se reutiliza el conocimiento factual del protocolo, no
+  codigo. Los documentos de `docs/` estan reescritos desde cero.
 - ASUS y toda la parte del protocolo son de sus respectivos autores.
 
 ## Licencia
 
-MIT. Ver [LICENSE](LICENSE).
+AGPL-3.0. Ver [LICENSE](LICENSE).
+
+Se eligio AGPL-3.0 y no MIT para quedar alineado con el upstream
+[`lcdd`](https://github.com/BeiyanYunyi/lcdd), del que procede el conocimiento
+factual del protocolo, y para que cualquier proyecto que se apoye en este
+codigo tenga que mantener la misma licencia.
+
+Copyright (C) 2026 Luis.
 
 ## Nota sobre marcas
 

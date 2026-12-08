@@ -26,14 +26,37 @@ Lo que se publico:
 
 ## Que paso con el repositorio
 
-El autor **borro el repositorio** tras documentar el protocolo. No fue un
-proyecto abandonado por falta de interes: se elimino de forma deliberada.
+El repositorio **sigue existiendo** y esta bajo licencia AGPL-3.0, aunque
+parece abandonado: el ultimo commit es de septiembre de 2026 y tiene una
+estrella y un fork. No es un proyecto abandonado por falta de interes, pero
+tampoco esta en desarrollo activo.
+
+Por eso este proyecto usa tambien **AGPL-3.0**: es la misma licencia del
+upstream, asi que no hay ninguna duda de compatibilidad.
 
 En este repositorio no se ha ejecutado nunca codigo de ese proyecto, ni se ha
 copiado de el. Lo unico que se ha reutilizado es el **conocimiento factual
 sobre el protocolo**: los bytes del paquete de sesion, el formato de las
 cabeceras de los chunks, la constante del ack, los limites de tamano y el
 comando de ffmpeg que produce un JPEG que el panel acepta.
+
+## Lo que aporto la comunidad
+
+Ademas de `lcdd`, el protocolo esta documentado por otras dos fuentes
+públicas, y este proyecto se apoya en las dos:
+
+- [`usb-rea`](https://github.com/emirmrkaljevic/usb-rea) (emirmrkaljevic):
+  herramienta que infiere el protocolo de un dispositivo USB a partir de
+  capturas de su app de fabricante. Tiene un **caso de estudio de este mismo
+  panel** (`0b05:1c7b`) con una captura USBPcap real de Windows, y de ahi
+  sale el detalle de que el byte 4 del paquete de sesion es el **brillo**.
+- El **issue #936 de liquidctl**: peticion de soporte para este modelo
+  exacto. Ahi otro desarrollador (Flying-Flat) compartio su propia captura
+  y un prototipo en Rust.
+
+Ninguno de los dos implementa una herramienta completa para este panel con
+interfaz grafica y dashboard de temperaturas, que es lo que aporta este
+proyecto.
 
 ## Como se ha reimplementado
 
@@ -58,6 +81,11 @@ medir: el troceado HID cuesta microsegundos, la preparacion de imagen unos
 panel de 50 ms. El Python queda por debajo del piso del hardware, asi que
 no hay ganancia real al usar un lenguaje compilado, y ffmpeg (que es C) ya
 hace el trabajo pesado.
+
+El prototipo en Rust de Flying-Flat (issue #936 de liquidctl) y el caso de
+estudio de usb-rea son el camino que si sigue otra gente con este panel.
+Aportan datos valiosos, pero ninguno de los dos da una aplicacion completa
+con daemon, interfaz grafica y dashboard de temperaturas.
 
 ## Donde esta el detalle
 

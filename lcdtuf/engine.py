@@ -4,6 +4,9 @@ Es la pieza compartida por la CLI, el daemon y la GUI. No depende de ninguna
 interfaz grafica y se puede usar de forma sincrona (un envio) o continua.
 """
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import shutil
@@ -64,8 +67,48 @@ class DisplayEngine:
     # ------------------------------------------------------------------
     def set_config(self, config: dict) -> None:
         with self._lock:
+            anterior = self.config
             self.config = config
-            self.prepare()
+            # Reprocesar el contenido es caro (un GIF son decenas de
+            # cuadros). Si lo unico que ha cambiado es el brillo, no hace
+            # falta rehacerlo: basta con reenviar el paquete de sesion.
+            if self._contenido_cambiado(anterior, config):
+                self.prepare()
+            self.apply_brightness()
+
+    @staticmethod
+    def _contenido_cambiado(anterior: dict, nuevo: dict) -> bool:
+        """True si el contenido a enviar cambia con esta configuracion."""
+        claves = (
+            ("display", "mode"),
+            ("display", "overlay_temps"),
+            ("display", "raw"),
+            ("source", "path"),
+            ("source", "rotate_degrees"),
+        )
+        for tabla, clave in claves:
+            antes = (anterior.get(tabla) or {}).get(clave)
+            ahora = (nuevo.get(tabla) or {}).get(clave)
+            if antes != ahora:
+                return True
+        return False
+
+    def apply_brightness(self) -> bool:
+        """Reenvia el paquete de sesion con el brillo configurado.
+
+        El brillo va en el byte 4 del init, asi que basta con mandarlo de
+        nuevo para que el panel lo aplique. Si la pantalla esta en pausa
+        tambien funciona: el init no depende del contenido.
+        """
+        if not self.session or not self.session.is_open:
+            return False
+        try:
+            self.session.send_init(self.brightness)
+            return True
+        except OSError as exc:
+            self.last_error = f"Error aplicando el brillo: {exc}"
+            self.disconnect()
+            return False
 
     @property
     def mode(self) -> str:
@@ -82,6 +125,15 @@ class DisplayEngine:
     @property
     def ack_timeout(self) -> float:
         return max(0.0, self.config["refresh"]["ack_timeout_ms"] / 1000.0)
+
+    @property
+    def brightness(self) -> int:
+        """Brillo del panel (0-100). Viaja en el byte 4 del paquete de sesion."""
+        try:
+            value = int(self.config["display"].get("brightness", 100))
+        except (TypeError, ValueError):
+            return 100
+        return max(0, min(100, value))
 
     # ------------------------------------------------------------------
     # Preparacion del contenido
@@ -308,7 +360,7 @@ class DisplayEngine:
         if not self.session or not self.session.is_open:
             return False
         try:
-            self.session.send_init()
+            self.session.send_init(self.brightness)
             return True
         except OSError as exc:
             self.last_error = f"Error enviando la sesion: {exc}"
@@ -319,7 +371,9 @@ class DisplayEngine:
         if not self.session or not self.session.is_open:
             return False
         try:
-            return self.session.send(packets, send_init=False, ack_timeout=ack_timeout)
+            return self.session.send(packets, send_init=False,
+                                     ack_timeout=ack_timeout,
+                                     brightness=self.brightness)
         except OSError as exc:
             self.last_error = f"Error de escritura: {exc}"
             self.disconnect()
@@ -423,6 +477,7 @@ class DisplayEngine:
             "mode": self.mode,
             "source": str(self._source()),
             "rotate": self.rotate,
+            "brightness": self.brightness,
             "cycles": self.cycles,
             "frames_sent": self.frames_sent,
             "last_ack": self.last_ack,

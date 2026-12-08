@@ -1,5 +1,8 @@
 """Permite ejecutar el paquete con python3 -m lcdtuf."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 import sys
 
 from .cli import main

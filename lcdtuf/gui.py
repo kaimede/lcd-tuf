@@ -6,6 +6,9 @@ Si el daemon no esta corriendo, la GUI guarda la configuracion y muestra una
 vista previa local.
 """
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import copy
@@ -168,6 +171,20 @@ class LcdWindow(Adw.ApplicationWindow):
         self.interval_row.add_suffix(self.interval_spin)
         content_group.add(self.interval_row)
 
+        self.brightness_row = Adw.ActionRow(
+            title="Brillo del panel",
+            subtitle="Nivel de la luz del LCD (0-100)",
+        )
+        self.brightness_scale = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+        self.brightness_scale.set_valign(Gtk.Align.CENTER)
+        self.brightness_scale.set_size_request(180, -1)
+        self.brightness_scale.set_digits(0)
+        self.brightness_scale.connect("value-changed", self._on_widget_changed)
+        self.brightness_row.add_suffix(self.brightness_scale)
+        self.brightness_row.set_activatable_widget(self.brightness_scale)
+        content_group.add(self.brightness_row)
+
         self.overlay_row = Adw.ActionRow(
             title="Temperaturas encima",
             subtitle="Barra con CPU/GPU/NVMe sobre el GIF",
@@ -240,6 +257,8 @@ class LcdWindow(Adw.ApplicationWindow):
         self.image_row.set_subtitle(str(self._source_path()))
         self.overlay_switch.set_active(
             bool(self.config["display"].get("overlay_temps")))
+        self.brightness_scale.set_value(
+            float(self.config["display"].get("brightness", 100)))
         self._update_mode_visibility()
 
     def _on_widget_changed(self, *args) -> None:
@@ -258,6 +277,7 @@ class LcdWindow(Adw.ApplicationWindow):
         payload["display"]["mode"] = mode
         payload["display"]["interval_ms"] = int(self.interval_spin.get_value() * 1000)
         payload["display"]["overlay_temps"] = self.overlay_switch.get_active()
+        payload["display"]["brightness"] = int(self.brightness_scale.get_value())
         payload["source"]["rotate_degrees"] = ROTATION_VALUES[
             self.rotate_row.get_selected()
         ]

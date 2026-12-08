@@ -5,6 +5,9 @@ socket UNIX dentro de runtime_dir. La GUI y la CLI se comunican con el usando
 JSON delimitado por saltos de linea.
 """
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import json
@@ -74,6 +77,9 @@ class LcdDaemon:
         self._stop = threading.Event()
         self._server: socket.socket | None = None
         self._threads: list[threading.Thread] = []
+        # Serializa los cambios de configuracion: el watcher del TOML y
+        # los comandos del socket pueden tocar la config a la vez.
+        self._config_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Ciclo de vida
@@ -266,38 +272,44 @@ class LcdDaemon:
         return {"ok": False, "error": f"Comando desconocido: {cmd}"}
 
     def _apply(self, payload: dict) -> dict:
-        merged = config_mod._deep_merge(self.config, payload)
-        problems = config_mod.validate_config(merged)
-        if problems:
-            return {"ok": False, "error": "; ".join(problems)}
-        self.config = merged
-        self._apply_log_settings()
-        self.engine.set_config(merged)
-        if self.config_path:
-            try:
-                # Solo se reescribe si los datos cambian: asi los comentarios
-                # que hayas puesto a mano en el TOML no se pierden.
-                current = config_mod.load_config(self.config_path)
-                if current != merged:
-                    config_mod.save_config(self.config_path, merged)
-            except (OSError, ValueError) as exc:
-                self.log(f"No se pudo guardar la configuracion: {exc}", "warn")
-        return {"ok": True, "status": self.status()}
+        with self._config_lock:
+            merged = config_mod._deep_merge(self.config, payload)
+            problems = config_mod.validate_config(merged)
+            if problems:
+                return {"ok": False, "error": "; ".join(problems)}
+            # El TOML se escribe ANTES de actualizar la config en memoria:
+            # asi, si el watcher delega recarga ahora, lee lo mismo que
+            # acabamos de aplicar y no lo pisa con un valor viejo.
+            if self.config_path:
+                try:
+                    # Solo se reescribe si los datos cambian: asi los
+                    # comentarios que hayas puesto a mano no se pierden.
+                    current = config_mod.load_config(self.config_path)
+                    if current != merged:
+                        config_mod.save_config(self.config_path, merged)
+                except (OSError, ValueError) as exc:
+                    self.log(f"No se pudo guardar la configuracion: {exc}",
+                             "warn")
+            self.config = merged
+            self._apply_log_settings()
+            self.engine.set_config(merged)
+            return {"ok": True, "status": self.status()}
 
     def _reload(self) -> dict:
         if not self.config_path:
             return {"ok": False, "error": "El daemon no tiene fichero de configuracion"}
-        try:
-            fresh = config_mod.load_config(self.config_path)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        problems = config_mod.validate_config(fresh)
-        if problems:
-            return {"ok": False, "error": "; ".join(problems)}
-        self.config = fresh
-        self._apply_log_settings()
-        self.engine.set_config(fresh)
-        return {"ok": True, "status": self.status()}
+        with self._config_lock:
+            try:
+                fresh = config_mod.load_config(self.config_path)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            problems = config_mod.validate_config(fresh)
+            if problems:
+                return {"ok": False, "error": "; ".join(problems)}
+            self.config = fresh
+            self._apply_log_settings()
+            self.engine.set_config(fresh)
+            return {"ok": True, "status": self.status()}
 
     def _apply_log_settings(self) -> None:
         logging_cfg = self.config.get("logging", {}) or {}

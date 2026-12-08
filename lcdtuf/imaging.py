@@ -5,6 +5,9 @@ referencia sigue siendo ffmpeg (ver docs/protocol.md). Pillow se usa solo como
 respaldo cuando ffmpeg no esta disponible.
 """
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import shutil

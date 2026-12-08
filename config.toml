@@ -32,6 +32,8 @@ refresh_interval_ms = 1000
 # Envia el JPEG sin convertir (debe ser 320x320 compatible).
 raw = false
 overlay_temps = true
+# Brillo del panel (0-100). Viaja en el byte 4 del paquete de sesion.
+brightness = 100
 
 [dashboard]
 # 24h | 12h

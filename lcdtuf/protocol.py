@@ -4,6 +4,9 @@ Documentado en docs/protocol.md. Solo depende de la libreria estandar:
 el acceso al dispositivo se hace con os.read/os.write sobre /dev/hidrawN.
 """
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import os
@@ -21,6 +24,16 @@ ACK_LEN = 16
 MAX_CHUNKS = 39
 
 INIT_PACKET = bytes([0x12, 0x01, 0x00, 0x80, 0x64] + [0] * (INIT_LEN - 5))
+
+
+def build_init_packet(brightness: int = 100) -> bytes:
+    """Paquete de sesion de 440 bytes.
+
+    Los bytes 0-3 son la cabecera (12 01 00 80) y el byte 4 es el brillo
+    del panel en porcentaje (0-100). El resto va a cero.
+    """
+    value = max(0, min(100, int(brightness)))
+    return bytes([0x12, 0x01, 0x00, 0x80, value] + [0] * (INIT_LEN - 5))
 ACK_SIGNATURE = bytes([0x08, 0x81] + [0] * 14)
 FIRST_HEADER_BYTE = 0x08
 FIRST_HEADER_SUFFIX = bytes([0x00, 0x80])
@@ -257,20 +270,23 @@ class DeviceSession:
         self.close()
         return False
 
-    def send_init(self) -> None:
-        """Envia el paquete de sesion de 440 bytes (interfaz 0)."""
+    def send_init(self, brightness: int = 100) -> None:
+        """Envia el paquete de sesion de 440 bytes (interfaz 0).
+
+        El byte 4 del paquete lleva el brillo del panel en porcentaje.
+        """
         if not self.is_open:
             raise DeviceError("Sesion cerrada")
-        write_exact(self.init_fd, INIT_PACKET)
+        write_exact(self.init_fd, build_init_packet(brightness))
 
     def send(self, packets: list[bytes], send_init: bool = True,
-             ack_timeout: float = 2.0) -> bool:
+             ack_timeout: float = 2.0, brightness: int = 100) -> bool:
         """Envia la imagen. Devuelve True si el dispositivo confirmo con ack."""
         if not self.is_open:
             raise DeviceError("Sesion cerrada")
         drain(self.bulk_fd)
         if send_init:
-            write_exact(self.init_fd, INIT_PACKET)
+            write_exact(self.init_fd, build_init_packet(brightness))
         for pkt in packets:
             write_exact(self.bulk_fd, pkt)
         if ack_timeout <= 0:

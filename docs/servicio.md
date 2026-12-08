@@ -34,6 +34,8 @@ requisitos duros. El resto se documenta en [protocol.md](protocol.md).
 ### Paquete de sesion (init)
 
 - `440` bytes, prefijo `12 01 00 80 64 00 00 00`, resto a cero
+- El byte 4 (`0x64`) es el **brillo en porcentaje**; se puede cambiar a
+  cualquier valor de 0 a 100
 - Se reenvia al inicio de cada ciclo, no solo una vez: el panel se duerme si
   deja de recibirlo
 
@@ -142,6 +144,7 @@ interval_ms = 2000
 refresh_interval_ms = 1000
 raw = false
 overlay_temps = true
+brightness = 100
 
 [dashboard]
 time_format = "24h"        # 24h | 12h
@@ -167,6 +170,9 @@ Semantica:
 - `source.path` es la imagen o GIF de fondo
 - `rotate_degrees` se aplica una sola vez, al frame completo, justo antes de
   enviarlo
+- `display.brightness` va de 0 a 100 y se aplica en caliente: al cambiarlo se
+  reenvia el paquete de sesion con el byte 4 actualizado, sin tocar el
+  contenido que se esta mostrando
 - `refresh.interval_ms = 0` significa bucle continuo sin pausa
 - `daemon.control_user` decide quien puede hablar con el socket de control
 

@@ -12,6 +12,9 @@ DEFAULT_CONFIG_NAME = "config.toml"
 class HexInt(int):
     """Entero que se escribe en TOML como 0x...."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 
 DEFAULTS: dict = {
     "device": {
@@ -30,6 +33,7 @@ DEFAULTS: dict = {
         "refresh_interval_ms": 1000,  # cada cuanto se vuelve a pintar
         "overlay_temps": False,   # barra de temperaturas sobre la imagen
         "raw": False,             # enviar el JPEG sin convertir
+        "brightness": 100,        # brillo del panel (0-100), en el byte 4 del init
     },
     "dashboard": {
         "time_format": "24h",
@@ -237,4 +241,7 @@ def validate_config(config: dict) -> list[str]:
         problems.append("interval_ms debe ser >= 50")
     if config["refresh"]["ack_timeout_ms"] < 0:
         problems.append("ack_timeout_ms no puede ser negativo")
+    brightness = config["display"].get("brightness", 100)
+    if not isinstance(brightness, int) or not (0 <= brightness <= 100):
+        problems.append(f"brightness invalido: {brightness} (usa 0-100)")
     return problems

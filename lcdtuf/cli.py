@@ -61,6 +61,8 @@ def _build_config(args, config_path: Path) -> dict:
         source["rotate_degrees"] = args.rotate
     if getattr(args, "interval", None) is not None:
         display["interval_ms"] = int(args.interval * 1000)
+    if getattr(args, "brightness", None) is not None:
+        display["brightness"] = int(args.brightness)
     if getattr(args, "ack_timeout", None) is not None:
         config["refresh"]["ack_timeout_ms"] = int(args.ack_timeout * 1000)
     if getattr(args, "pid", None):
@@ -145,6 +147,7 @@ def cmd_status(args) -> int:
     print(f"Bulk node:   {status.get('bulk_node')}")
     print(f"Envios:      {status.get('frames_sent')} ({status.get('cycles')} ciclos)")
     print(f"Ultimo ack:  {status.get('last_ack')}")
+    print(f"Brillo:      {status.get('brightness')}%")
     print(f"Uptime:      {status.get('uptime_s')} s")
     if status.get("last_error"):
         print(f"Ultimo error: {status['last_error']}")
@@ -259,6 +262,8 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("--raw", action="store_true", help="Enviar el JPEG sin convertir")
     show.add_argument("--rotate", type=int, choices=[0, 90, 180, 270], default=None)
     show.add_argument("--interval", type=float, help="Segundos entre re-envios")
+    show.add_argument("--brightness", type=int, choices=range(0, 101),
+                      metavar="0-100", help="Brillo del panel")
     show.add_argument("--ack-timeout", type=float, help="Segundos esperando el ack")
     show.add_argument("--pid", type=lambda v: int(v, 0), help="USB Product ID")
     show.add_argument("--once", action="store_true", help="Enviar una vez y salir")
@@ -290,6 +295,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def legacy_main(argv: list[str] | None = None) -> int:
     """Parser antiguo de lcd-show.py, compatible con los flags del README."""
+
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
     parser = argparse.ArgumentParser(
         prog="lcd-show.py",
         description="Show an image on the ASUS LCD cooler (modo legacy)",
@@ -312,6 +320,8 @@ def legacy_main(argv: list[str] | None = None) -> int:
                         help="Show an image with live temperatures overlaid on it")
     parser.add_argument("--rotate", type=int, choices=[0, 90, 180, 270], default=0,
                         help="Rotate the image in degrees")
+    parser.add_argument("--brightness", type=int, choices=range(0, 101),
+                        metavar="0-100", help="Brillo del panel")
     parser.add_argument("--init-node", type=Path,
                         help="Explicit init hidraw node")
     parser.add_argument("--bulk-node", type=Path,

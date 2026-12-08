@@ -191,7 +191,22 @@ def cmd_doctor(args) -> int:
 
     pid = int(config["device"]["product_id"])
     init_node, bulk_node = find_devices(pid)
-    if init_node and bulk_node:
+
+    # El servicio corre como root: si esta hablando con el dispositivo, el
+    # acceso esta bien aunque este comando corra como usuario normal.
+    daemon_status = None
+    socket_path = _socket_for(config, config_path)
+    try:
+        response = ControlClient(socket_path).request({"cmd": "status"})
+        daemon_status = response.get("status")
+    except DaemonUnavailable:
+        daemon_status = None
+
+    if daemon_status and daemon_status.get("connected"):
+        print(f"Dispositivo: init={daemon_status.get('init_node')} "
+              f"bulk={daemon_status.get('bulk_node')}")
+        print("Permisos:    OK (el servicio accede como root)")
+    elif init_node and bulk_node:
         print(f"Dispositivo: init={init_node} bulk={bulk_node}")
         readable = os.access(str(init_node), os.R_OK | os.W_OK)
         if not readable:
@@ -211,12 +226,11 @@ def cmd_doctor(args) -> int:
         ok = False
 
     socket_path = _socket_for(config, config_path)
-    if Path(socket_path).exists():
-        try:
-            ControlClient(socket_path).request({"cmd": "ping"})
-            print(f"Daemon:      activo ({socket_path})")
-        except DaemonUnavailable:
-            print(f"Daemon:      socket existe pero no responde ({socket_path})")
+    if daemon_status:
+        print(f"Daemon:      activo ({socket_path}), "
+              f"estado={daemon_status.get('state')}")
+    elif Path(socket_path).exists():
+        print(f"Daemon:      socket existe pero no responde ({socket_path})")
     else:
         print(f"Daemon:      inactivo (sin socket {socket_path})")
 

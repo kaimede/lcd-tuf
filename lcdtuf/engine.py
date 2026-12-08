@@ -125,7 +125,7 @@ class DisplayEngine:
         source = self._source()
         if not source.exists():
             raise FileNotFoundError(f"No existe la imagen: {source}")
-        self._base_image = dashboard.load_base_image(source)
+        self._base_image = dashboard.load_base_image(source, self.rotate)
 
     def _prepare_gif(self) -> None:
         source = self._source()
@@ -245,16 +245,20 @@ class DisplayEngine:
                 image.save(png)
                 self._write_preview(png)
                 jpeg = self._tmpdir / "card.jpg"
-                imaging.convert_image(png, jpeg, self.rotate)
+                # La tarjeta se dibuja upright: nunca se rota.
+                imaging.convert_image(png, jpeg, 0)
                 result = (prepare_packets(jpeg.read_bytes()), b"")
             elif self.mode == "overlay":
-                base = self._base_image or dashboard.load_base_image(self._source())
+                # La rotacion va en la imagen base: la barra se compone
+                # despues, siempre derecha y en la parte de abajo.
+                base = self._base_image or dashboard.load_base_image(
+                    self._source(), self.rotate)
                 image = dashboard.overlay_temps(base, unit=unit)
                 png = self._tmpdir / "overlay.png"
                 image.save(png)
                 self._write_preview(png)
                 jpeg = self._tmpdir / "overlay.jpg"
-                imaging.convert_image(png, jpeg, self.rotate)
+                imaging.convert_image(png, jpeg, 0)
                 result = (prepare_packets(jpeg.read_bytes()), b"")
             else:
                 return None

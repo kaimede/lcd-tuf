@@ -219,8 +219,15 @@ def overlay_temps(base_image, extra: dict | None = None,
     return Image.alpha_composite(base, overlay).convert("RGB")
 
 
-def load_base_image(path: Path):
-    """Abre una imagen de base y la normaliza a 320x320 RGB."""
+def load_base_image(path: Path, rotate_degrees: int = 0):
+    """Abre una imagen de base, la rota y la normaliza a 320x320 RGB.
+
+    La rotacion se aplica aqui (y no al frame final) para que la barra de
+    temperaturas se queda siempre derecha y abajo.
+    """
     Image, _, _ = _load_pil()
     with Image.open(path) as im:
-        return im.convert("RGB").resize((320, 320), Image.LANCZOS)
+        im = im.convert("RGB")
+        if rotate_degrees:
+            im = im.rotate(-rotate_degrees, expand=True)
+        return im.resize((320, 320), Image.LANCZOS)

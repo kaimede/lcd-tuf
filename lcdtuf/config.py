@@ -28,6 +28,7 @@ DEFAULTS: dict = {
         "mode": "image",          # image | gif | temps | overlay
         "interval_ms": 2000,      # re-envio de imagen estatica
         "refresh_interval_ms": 1000,  # cada cuanto se vuelve a pintar
+        "overlay_temps": False,   # barra de temperaturas sobre la imagen
         "raw": False,             # enviar el JPEG sin convertir
     },
     "dashboard": {

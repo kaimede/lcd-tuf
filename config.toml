@@ -18,19 +18,20 @@ color = true
 
 [source]
 # Ruta de la imagen o GIF. Relativa al directorio de este fichero (basedir).
-path = "/home/luis/Imágenes/wallpaper/6672.jpg"
+path = "/home/luis/Documentos/lcd-tuf/cyber-punk.gif"
 # Rotacion en grados: 0, 90, 180 o 270.
 rotate_degrees = 180
 
 [display]
 # image | gif | temps | overlay
-mode = "overlay"
+mode = "gif"
 # Milisegundos entre re-envios de la imagen.
 interval_ms = 2000
 # Cada cuanto se vuelve a pintar el cuadro (temperaturas).
 refresh_interval_ms = 1000
 # Envia el JPEG sin convertir (debe ser 320x320 compatible).
 raw = false
+overlay_temps = true
 
 [dashboard]
 # 24h | 12h

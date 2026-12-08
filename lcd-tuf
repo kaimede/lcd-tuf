@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
 # Lanzador del proyecto lcd-tuf (paquete Python en ./lcdtuf).
-cd "$(dirname "${BASH_SOURCE[0]}")"
+# Se resuelve el enlace simbolico para que tambien funcione desde ~/.local/bin.
+SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
+cd "$(dirname "$SCRIPT")"
 exec python3 -m lcdtuf "$@"

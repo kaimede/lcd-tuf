@@ -134,8 +134,24 @@ class DisplayEngine:
         frames = imaging.extract_gif_frames(source, self._tmpdir, self.rotate)
         if not frames:
             raise ValueError("El GIF no contiene cuadros")
-        self._frames = [(prepare_packets(path.read_bytes()), delay)
-                        for path, delay in frames]
+        overlay = bool(self.config["display"].get("overlay_temps"))
+        unit = (self.config.get("dashboard", {}) or {}).get(
+            "temperature_unit", "celsius")
+        self._frames = []
+        for index, (path, delay) in enumerate(frames):
+            if overlay:
+                base = dashboard.load_base_image(path)
+                imagen = dashboard.overlay_temps(base, unit=unit)
+                png = self._tmpdir / f"gifov_{index:04d}.png"
+                imagen.save(png)
+                jpeg = self._tmpdir / f"gifov_{index:04d}.jpg"
+                imaging.convert_image(png, jpeg, 0)
+                datos = jpeg.read_bytes()
+            else:
+                datos = path.read_bytes()
+            self._frames.append((prepare_packets(datos), delay))
+        if overlay and self._frames:
+            self._write_preview(self._tmpdir / "gifov_0000.png")
 
     def _write_preview(self, image_path: Path) -> None:
         """Guarda una copia PNG de lo que se envia, para la vista previa."""

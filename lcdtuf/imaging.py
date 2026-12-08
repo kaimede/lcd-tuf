@@ -52,6 +52,10 @@ def _rotate_filter(rotate_degrees: int) -> str:
 # reintentar la escalera completa en cada ciclo.
 _QUALITY_CACHE: dict[str, int] = {}
 
+# Niveles de calidad ya anunciados, para no repetir el aviso por cada cuadro
+# de un GIF.
+_ANNOUNCED: set[int] = set()
+
 
 def _quality_key(output_path: Path, rotate_degrees: int) -> str:
     """Clave del cache de calidad.
@@ -98,8 +102,9 @@ def convert_image(input_path: Path, output_path: Path, rotate_degrees: int = 0) 
                 raise ImageError(f"ffmpeg fallo ({result.returncode}): {stderr[-500:]}")
             tamano = output_path.stat().st_size
             if tamano <= limite:
-                if calidad != cacheada:
-                    _QUALITY_CACHE[clave] = calidad
+                _QUALITY_CACHE[clave] = calidad
+                if calidad != QUALITY_LADDER[0] and calidad not in _ANNOUNCED:
+                    _ANNOUNCED.add(calidad)
                     print(f"Ajustada la calidad a q:v={calidad} "
                           f"({tamano} bytes) para que quepa en el LCD")
                 return output_path

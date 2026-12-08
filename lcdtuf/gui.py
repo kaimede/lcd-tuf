@@ -161,6 +161,16 @@ class LcdWindow(Adw.ApplicationWindow):
         self.interval_spin.connect("value-changed", self._on_widget_changed)
         self.interval_row.add_suffix(self.interval_spin)
         content_group.add(self.interval_row)
+
+        self.overlay_row = Adw.ActionRow(
+            title="Temperaturas encima",
+            subtitle="Barra con CPU/GPU/NVMe sobre el GIF",
+        )
+        self.overlay_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.overlay_switch.connect("notify::active", self._on_widget_changed)
+        self.overlay_row.add_suffix(self.overlay_switch)
+        self.overlay_row.set_activatable_widget(self.overlay_switch)
+        content_group.add(self.overlay_row)
         page.add(content_group)
 
         # --- Temperaturas -------------------------------------------------
@@ -222,6 +232,8 @@ class LcdWindow(Adw.ApplicationWindow):
             max(0.1, min(120.0, self.config["display"]["interval_ms"] / 1000.0))
         )
         self.image_row.set_subtitle(str(self._source_path()))
+        self.overlay_switch.set_active(
+            bool(self.config["display"].get("overlay_temps")))
         self._update_mode_visibility()
 
     def _on_widget_changed(self, *args) -> None:
@@ -232,12 +244,14 @@ class LcdWindow(Adw.ApplicationWindow):
         needs_image = mode in ("image", "gif", "overlay")
         self.image_row.set_sensitive(needs_image)
         self.interval_row.set_sensitive(mode in ("image", "overlay", "gif"))
+        self.overlay_row.set_visible(mode == "gif")
 
     def _build_payload(self) -> dict:
         payload = copy.deepcopy(self.config)
         mode = MODE_VALUES[self.mode_row.get_selected()]
         payload["display"]["mode"] = mode
         payload["display"]["interval_ms"] = int(self.interval_spin.get_value() * 1000)
+        payload["display"]["overlay_temps"] = self.overlay_switch.get_active()
         payload["source"]["rotate_degrees"] = ROTATION_VALUES[
             self.rotate_row.get_selected()
         ]
@@ -272,6 +286,15 @@ class LcdWindow(Adw.ApplicationWindow):
                 if path:
                     self.config["source"]["path"] = path
                     self.image_row.set_subtitle(path)
+                    # Si el fichero es un GIF se cambia el modo solo: si no,
+                    # el daemon lo trataria como una imagen fija.
+                    es_gif = path.lower().endswith(".gif")
+                    modo = MODE_VALUES[self.mode_row.get_selected()]
+                    if es_gif and modo != "gif":
+                        self.mode_row.set_selected(MODE_VALUES.index("gif"))
+                    elif not es_gif and modo == "gif":
+                        self.mode_row.set_selected(MODE_VALUES.index("image"))
+                    self._update_mode_visibility()
                     self._render_local_preview()
         dialog.destroy()
 

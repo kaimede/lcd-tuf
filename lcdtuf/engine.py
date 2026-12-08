@@ -115,23 +115,29 @@ class DisplayEngine:
         out = self._tmpdir / "screen.jpg"
         if self.config["display"].get("raw"):
             data = source.read_bytes()
+            self._write_preview(source)
         else:
+            # El frame enviado va rotado (para compensar el giro del panel);
+            # la vista previa se guarda sin rotar, que es lo que se ve en el
+            # LCD.
             imaging.convert_image(source, out, self.rotate)
             data = out.read_bytes()
+            self._write_preview(dashboard.load_base_image(source, 0))
         self._static_packets = prepare_packets(data)
-        self._write_preview(out if out.exists() else source)
 
     def _prepare_overlay_base(self) -> None:
         source = self._source()
         if not source.exists():
             raise FileNotFoundError(f"No existe la imagen: {source}")
-        self._base_image = dashboard.load_base_image(source, self.rotate)
+        self._base_image = dashboard.load_base_image(source, 0)
 
     def _prepare_gif(self) -> None:
         source = self._source()
         if not source.exists():
             raise FileNotFoundError(f"No existe el GIF: {source}")
-        frames = imaging.extract_gif_frames(source, self._tmpdir, self.rotate)
+        # Los cuadros se extraen SIN rotar: se componen en orientacion
+        # LCD y el frame completo se rota al enviarlo.
+        frames = imaging.extract_gif_frames(source, self._tmpdir, 0)
         if not frames:
             raise ValueError("El GIF no contiene cuadros")
         overlay = bool(self.config["display"].get("overlay_temps"))
@@ -145,13 +151,18 @@ class DisplayEngine:
                 png = self._tmpdir / f"gifov_{index:04d}.png"
                 imagen.save(png)
                 jpeg = self._tmpdir / f"gifov_{index:04d}.jpg"
-                imaging.convert_image(png, jpeg, 0)
-                datos = jpeg.read_bytes()
+                imaging.convert_image(png, jpeg, self.rotate)
             else:
-                datos = path.read_bytes()
+                jpeg = self._tmpdir / f"gif_{index:04d}.jpg"
+                imaging.convert_image(path, jpeg, self.rotate)
+            datos = jpeg.read_bytes()
             self._frames.append((prepare_packets(datos), delay))
-        if overlay and self._frames:
-            self._write_preview(self._tmpdir / "gifov_0000.png")
+        if self._frames:
+            # La vista previa es el primer cuadro tal como se vera en el LCD.
+            if overlay:
+                self._write_preview(self._tmpdir / "gifov_0000.png")
+            else:
+                self._write_preview(dashboard.load_base_image(frames[0][0], 0))
 
     def _write_preview(self, image_path: Path) -> None:
         """Guarda una copia PNG de lo que se envia, para la vista previa."""
@@ -261,20 +272,21 @@ class DisplayEngine:
                 image.save(png)
                 self._write_preview(png)
                 jpeg = self._tmpdir / "card.jpg"
-                # La tarjeta se dibuja upright: nunca se rota.
-                imaging.convert_image(png, jpeg, 0)
+                # Se envia rotada: el panel lo gira y asi la tarjeta se ve
+                # derecha en el LCD.
+                imaging.convert_image(png, jpeg, self.rotate)
                 result = (prepare_packets(jpeg.read_bytes()), b"")
             elif self.mode == "overlay":
-                # La rotacion va en la imagen base: la barra se compone
-                # despues, siempre derecha y en la parte de abajo.
+                # Se compone en orientacion LCD (imagen y barra derechas)
+                # y el frame completo se rota al enviarlo.
                 base = self._base_image or dashboard.load_base_image(
-                    self._source(), self.rotate)
+                    self._source(), 0)
                 image = dashboard.overlay_temps(base, unit=unit)
                 png = self._tmpdir / "overlay.png"
                 image.save(png)
                 self._write_preview(png)
                 jpeg = self._tmpdir / "overlay.jpg"
-                imaging.convert_image(png, jpeg, 0)
+                imaging.convert_image(png, jpeg, self.rotate)
                 result = (prepare_packets(jpeg.read_bytes()), b"")
             else:
                 return None

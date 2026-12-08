@@ -13,14 +13,16 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
+gi.require_version("GdkPixbuf", "2.0")
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
 from . import config as config_mod  # noqa: E402
 from . import dashboard, imaging  # noqa: E402
@@ -51,6 +53,10 @@ class LcdWindow(Adw.ApplicationWindow):
         self.daemon_online = False
         self.status: dict = {}
         self.service_unit = "lcd-tuf.service"
+        self._animacion = None
+        self._anim_iter = None
+        self._anim_origen = None
+        self._anim_timer = None
 
         self.set_title("LCD TUF")
         self.set_default_size(460, 860)
@@ -425,7 +431,79 @@ class LcdWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     # Vista previa
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Animacion del GIF en la vista previa
+    # ------------------------------------------------------------------
+    def _start_gif_animation(self, path: Path) -> bool:
+        """Anima el GIF original en la vista previa.
+
+        El daemon solo escribe un cuadro estatico del GIF, asi que para
+        ver la animacion se decodifica el fichero original con GdkPixbuf.
+        """
+        self._stop_gif_animation()
+        try:
+            animacion = GdkPixbuf.PixbufAnimation.new_from_file(str(path))
+            iterador = animacion.get_iter()
+        except Exception as exc:
+            print(f"No se pudo abrir el GIF para la vista previa: {exc}",
+                  file=sys.stderr, flush=True)
+            return False
+        self._animacion = animacion
+        self._anim_iter = iterador
+        self._anim_origen = str(path)
+        self._anim_timer = GLib.timeout_add(50, self._avanzar_gif)
+        self._avanzar_gif()
+        return True
+
+    def _stop_gif_animation(self) -> None:
+        if getattr(self, "_anim_timer", None) is not None:
+            GLib.source_remove(self._anim_timer)
+            self._anim_timer = None
+        self._animacion = None
+        self._anim_iter = None
+        self._anim_origen = None
+
+    def _avanzar_gif(self) -> bool:
+        if getattr(self, "_anim_iter", None) is None:
+            return GLib.SOURCE_REMOVE
+        try:
+            ahora = time.time()
+            marca = GLib.TimeVal()
+            marca.tv_sec = int(ahora)
+            marca.tv_usec = int((ahora % 1) * 1000000)
+            self._anim_iter.advance(marca)
+            pixbuf = self._anim_iter.get_pixbuf()
+            # El LCD estira a 320x320: se hace lo mismo aqui para que la
+            # vista previa se parezca a lo que sale por pantalla.
+            if pixbuf.get_width() != 320 or pixbuf.get_height() != 320:
+                pixbuf = pixbuf.scale_simple(320, 320,
+                                             GdkPixbuf.InterpType.BILINEAR)
+            # En GTK4 un GdkPixbuf no es un Gdk.Paintable: hay que
+            # envolverlo en una textura.
+            self.preview.set_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+        except Exception as exc:
+            print(f"Error animando el GIF: {exc}", file=sys.stderr, flush=True)
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def _preview_is_gif(self) -> bool:
+        modo = MODE_VALUES[self.mode_row.get_selected()]
+        return modo == "gif" and self._source_path().suffix.lower() == ".gif"
+
     def _refresh_preview_from_status(self) -> None:
+        if self._preview_is_gif():
+            ruta = self._source_path()
+            if getattr(self, "_anim_origen", None) != str(ruta):
+                if self._start_gif_animation(ruta):
+                    self.preview_caption.set_text(
+                        f"{ruta}\n(animacion del GIF original)")
+                else:
+                    # Si la animacion no arranca se cae al preview del
+                    # daemon en vez de dejar la vista vacia.
+                    self._anim_origen = None
+            if getattr(self, "_anim_origen", None) is not None:
+                return
+        self._stop_gif_animation()
         preview = self.status.get("preview")
         if not preview:
             self._render_local_preview()
@@ -446,6 +524,13 @@ class LcdWindow(Adw.ApplicationWindow):
     def _render_local_preview(self) -> None:
         if self.daemon_online:
             return
+        if self._preview_is_gif():
+            ruta = self._source_path()
+            if self._start_gif_animation(ruta):
+                self.preview_caption.set_text(
+                    f"{ruta}\n(animacion del GIF original)")
+                return
+        self._stop_gif_animation()
         mode = MODE_VALUES[self.mode_row.get_selected()]
         tmp = Path(tempfile.gettempdir()) / "lcd-tuf-preview"
         tmp.mkdir(parents=True, exist_ok=True)

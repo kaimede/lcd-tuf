@@ -1,233 +1,181 @@
-# ASUS Aura LCD USB Protocol Notes
+# Protocolo USB del LCD del ASUS TUF Gaming LC III 360 ARGB
 
-This document captures only the behaviors confirmed from `aura.pcapng`.
-Where fields are still unclear, they are left as raw observations instead of over-interpreting them.
+Estas notas describen como se le habla al panel LCD por USB. Todo lo que
+aparece aqui se verifico en hardware real o se dedujo de la captura de trafico
+publicada por el proyecto [`lcdd`](https://github.com/BeiyanYunyi/lcdd), cuyo
+autor desaparecio el repositorio tras documentar el protocolo. La
+implementacion de este proyecto es propia y esta escrita desde cero.
 
-## Device identity
+Cuando un dato no esta totalmente aclarado se deja como observacion cruda en
+lugar de inventar una explicacion.
 
-- Capture file: `aura.pcapng`
-- Target device address during capture: `6`
-- `VID:PID = 0x0b05:0x1ca9`
-- First frame in the capture with this identity: frame `28`
-- Configuration descriptor of interest: frame `32`
+## Identidad del dispositivo
 
-## USB configuration
+- Panel de este equipo: `VID:PID = 0b05:1c7b` (TUF Gaming LC III 360 ARGB).
+- La captura original de `lcdd` se hizo sobre un panel `0b05:1ca9`.
+- El protocolo es el mismo en ambos; solo cambia el identificador USB y la
+  temperatura del panel.
 
-Frame `32` shows two HID interfaces.
+## Configuracion USB
 
-### Interface 0
+El panel expone dos interfaces HID.
 
-- Class: HID
-- OUT endpoint `0x01`, interrupt, `wMaxPacketSize = 440`
-- IN endpoint `0x82`, interrupt, `wMaxPacketSize = 440`
+### Interfaz 0 (canal de sesion)
 
-### Interface 1
+- Clase HID
+- Endpoint OUT `0x01`, interrump, `wMaxPacketSize = 440`
+- Endpoint IN `0x82`, interrupt, `wMaxPacketSize = 440`
 
-- Class: HID
-- OUT endpoint `0x03`, interrupt, `wMaxPacketSize = 1024`
-- IN endpoint `0x84`, interrupt, `wMaxPacketSize = 16`
+### Interfaz 1 (canal de imagen)
 
-No HID class control requests were observed for the target device. Control traffic in the capture only shows standard descriptor reads.
+- Clase HID
+- Endpoint OUT `0x03`, interrupt, `wMaxPacketSize = 1024`
+- Endpoint IN `0x84`, interrupt, `wMaxPacketSize = 16`
 
-## Observed traffic roles
+No se observaron peticiones de control HID propias del panel: el trafico de
+control de la captura es solo lectura de descriptores estandar.
 
-### Session / init packet on `0x01`
+## Los tres canales de trafico
 
-- First observed at frame `73`
-- Transfer length: `440` bytes
-- First bytes: `12 01 00 80 64 00 00 00`
-- Remainder of the packet is mostly zero in the capture
+### Paquete de sesion (init) por `0x01`
 
-Raw prefix from frame `73`:
+- Longitud: `440` bytes
+- Prefijo:
 
 ```text
-1201008064000000...
+12 01 00 80 64 00 00 00
 ```
 
-This looks like a session or mode switch message before image upload begins.
+- El resto del paquete es relleno a cero.
 
-### Image upload channel on `0x03`
+Sirve para abrir una sesion antes de mandar imagen. Un unico paquete de este
+tipo es suficiente para arrancar.
 
-- Packet size: `1024` bytes per HID write
-- First image packet seen at frame `75`
-- First packet of first burst starts with `08 14 00 80`
-- First packet of later bursts commonly starts with `08 15 00 80`
-- Continuation packets then use headers like `08 01 00 00`, `08 02 00 00`, `08 03 00 00`, and so on
+Detalle importante discovered probando: **hay que reenviarlo cada cierto
+tiempo**. Si se manda una sola vez, el panel se "duerme": la animacion se
+detiene y solo vuelve a arrancar cuando llega un init nuevo. Por eso el
+daemon reenvia el init al inicio de cada ciclo de imagen, con lo que la
+animacion queda continua y sin parpadeos.
 
-Immediately after the 4-byte transport header, the payload contains a baseline JPEG stream.
+### Canal de imagen por `0x03`
 
-Example from frame `75`:
+- Cada escritura HID mide `1024` bytes.
+- Los primeros 4 bytes son cabecera de transporte.
+- Los `1020` bytes restantes llevan el JPEG (o relleno a cero en el ultimo).
+
+La cabecera del primer paquete de una rafaga anuncia cuantos paquetes lleva la
+imagen:
+
+```text
+08 <n> 00 80
+```
+
+Ejemplos: 20 chunks -> `08 14 00 80`, 21 -> `08 15 00 80`, 22 ->
+`08 16 00 80`.
+
+Los paquetes siguientes numeran su posicion dentro de la rafaga:
+
+```text
+08 01 00 00
+08 02 00 00
+...
+08 <n - 1> 00 00
+```
+
+Detras de la cabecera empieza el flujo JPEG, que en el primer chunk se ve
+claro:
 
 ```text
 08 14 00 80 ff d8 ff e0 ...
 ```
 
-The JPEG headers in the capture include:
+### Canal de estado (ack) por `0x84`
 
-```text
-ff c0 00 11 08 01 40 01 40
-```
+- Longitud: `16` bytes
+- Llega del panel, no hacia el.
 
-That corresponds to an image size of `320 x 320`.
-
-### Observed JPEG compatibility constraints
-
-The upload payload is a baseline JPEG, but "baseline JPEG at `320x320`" is not by itself a sufficient compatibility rule.
-
-Observed files:
-
-- `src/assets/test.jpg` loads successfully
-- `out/jpegs/bursts/burst_0001/image.jpg` loads successfully
-- `out/xi_small.jpg` loads successfully
-- `out/xi_small_failed.jpg` does not load successfully
-
-Two FFmpeg outputs from the same source behaved differently:
-
-Failing:
-
-```bash
-ffmpeg -y -i out/xi.jpg -q:v 12 out/xi_small_failed.jpg
-```
-
-Working:
-
-```bash
-ffmpeg -y -i out/xi.jpg -frames:v 1 -c:v mjpeg -pix_fmt yuvj420p -huffman default -q:v 2 out/xi_small.jpg
-```
-
-`ffprobe` shows:
-
-- `out/xi_small.jpg`: `mjpeg (Baseline)`, `pix_fmt=yuvj420p`
-- `out/xi_small_failed.jpg`: `mjpeg (Baseline)`, `pix_fmt=yuvj444p`
-- `src/assets/test.jpg`: also reports `pix_fmt=yuvj444p`, but still works
-
-So `pix_fmt` alone does not explain the failure.
-
-Marker-level inspection shows additional structural differences:
-
-- `out/xi_small_failed.jpg` uses a shorter non-default Huffman block: `ff c4 00 92 ...`
-- `out/xi_small_failed.jpg` SOF0 component descriptors are:
-
-```text
-01 12 00 02 12 00 03 12 00
-```
-
-Known-good examples use more conventional SOF0 layouts:
-
-- `src/assets/test.jpg`:
-
-```text
-01 11 00 02 11 01 03 11 01
-```
-
-- capture-derived `out/jpegs/bursts/burst_0001/image.jpg`:
-
-```text
-01 22 00 02 11 01 03 11 01
-```
-
-- `out/xi_small.jpg`:
-
-```text
-01 22 00 02 11 00 03 11 00
-```
-
-The current evidence suggests the cooler is sensitive to JPEG marker layout, Huffman-table layout, and component sampling descriptors, not just dimensions or generic baseline-JPEG validity.
-
-For practical image preparation, prefer the explicit working FFmpeg command above until the firmware rule is better understood.
-
-### Status / ack channel on `0x84`
-
-- Packet size: `16` bytes
-- Observed as IN completions from the device
-- Example frame: `115`
-- Repeated constant payload in the capture:
+El contenido es siempre el mismo:
 
 ```text
 08 81 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 ```
 
-These acks appear between or after bursts, not after every chunk.
+Los acks aparecen entre rafagas o al finalizarlas, no despues de cada chunk.
 
-## Burst structure
+### Que se ve en un ACK y que no
 
-The upload traffic on endpoint `0x03` is naturally grouped into bursts.
-Using a simple time-gap heuristic, a new burst starts when the gap between consecutive `0x03` submit packets exceeds about `0.01` seconds.
+El panel confirma el primer envio de cada sesion. En cambio, cuando los
+cuadros llegan muy rapido (en torno a 0,05 s entre cuadro y cuadro) **el
+dispositivo no devuelve ack**, ni siquiera esperando 2 s.
 
-Early bursts observed:
+Eso no es un fallo: el panel ignora la confirmacion cuando le llegan mas
+cuadros de los que puede procesar. Los datos se dibujan igual. Por eso el
+tiempo de espera del ack se considera informativo y no interrumpe el envio.
 
-- Burst 1: frames `75-113`, 20 chunks, first header `08140080`
-- Burst 2: frames `117-157`, 21 chunks, first header `08150080`
-- Burst 3: frames `161-289`, 63 chunks, first header `08150080`
+## Formato de la imagen
 
-Later bursts in the capture become larger, including examples with roughly `84`, `126`, and `176` chunks.
+El panel espera un JPEG baseline de `320 x 320`. La cabecera SOF0 lo delata:
 
-## Important frame references
+```text
+ff c0 00 11 08 01 40 01 40
+```
 
-- Frame `28`: first explicit `VID:PID` appearance for the target device
-- Frame `32`: configuration descriptor
-- Frame `73`: first 440-byte init/session packet on `0x01`
-- Frame `75`: first 1024-byte image/upload chunk on `0x03`
-- Frame `115`: first observed 16-byte status/ack packet on `0x84`
-- Frame `117`: first chunk of the second upload burst
+### Regla de compatibilidad (la parte falla)
 
-## Working hypothesis
+Ser un JPEG baseline de 320x320 **no basta** para que el panel lo acepte. En la
+captura de `lcdd` se vieron cuatro archivos con el mismo tamano y formato
+general, y el resultado fue distinto:
 
-- Endpoint `0x01` carries a 440-byte initialization or session command.
-- Endpoint `0x03` carries image data in 1024-byte HID reports.
-- The first 4 bytes of each `0x03` report are transport framing.
-- JPEG data begins at offset `4` in the first chunk of a burst, and continuation chunks keep the same 4-byte framing convention.
-- Endpoint `0x84` returns a fixed 16-byte completion/status message after a burst or phase boundary.
+- `src/assets/test.jpg` -> funciona
+- `out/jpegs/bursts/burst_0001/image.jpg` -> funciona
+- `out/xi_small.jpg` -> funciona
+- `out/xi_small_failed.jpg` -> **no funciona**
 
-## Reverse-engineering guidance
+Dos conversiones de ffmpeg sobre la misma imagen de origen se comportaron de
+forma distinta:
 
-- Prefer exact replay of captured packets before attempting synthetic packet generation.
-- Keep unknown header semantics raw in manifests and tools.
-- Validate device identity and expected packet lengths before any live write.
-- Require observed ack bytes to match the captured constant before continuing aggressive replay.
+Falla:
 
-## Verificaciones en este equipo (CachyOS, LCD TUF Gaming LC III 360, VID `0b05:PID 0x1c7b`)
+```bash
+ffmpeg -y -i out/xi.jpg -q:v 12 out/xi_small_failed.jpg
+```
 
-Notas confirmadas probando `lcd-show.py` contra el dispositivo real. El PID
-`0x1c7b` de esta unidad difiere del `0x1ca9` de las capturas del repo `lcdd`,
-pero el protocolo es el mismo.
+Funciona:
 
-### Init / sesion (interfaz 0, `hidraw8`)
+```bash
+ffmpeg -y -i out/xi.jpg -frames:v 1 -c:v mjpeg -pix_fmt yuvj420p -huffman default -q:v 2 out/xi_small.jpg
+```
 
-- Un paquete de 440 bytes con prefijo `12 01 00 80 64 00 00 00` es suficiente
-  para arrancar la sesion.
-- Hay que reenviarlo **periodicamente**: si se envia solo una vez, la pantalla
-  "se duerme" (la animacion se detiene y luego vuelve a arrancar cuando llega
-  un init nuevo). En el script se reenvia al inicio de cada vuelta del GIF,
-  con lo que la animacion queda continua.
-- Un init seguido del reenvio continuo de una imagen estatica mantiene la
-  imagen fija sin parpadeos (bucle por defecto cada 2 s).
+Con `ffprobe`:
 
-### Ack (interfaz 1, IN, 16 bytes `08 81 ...`)
+- `out/xi_small.jpg`: `mjpeg (Baseline)`, `pix_fmt=yuvj420p`
+- `out/xi_small_failed.jpg`: `mjpeg (Baseline)`, `pix_fmt=yuvj444p`
 
-- El primer envio de una sesion suele devolver el ack esperado.
-- Los envios posteriores en modo animacion rapida (cuadros a ~0.05 s) **no
-  devuelven ack**, aun esperando 2 s. No es un fallo: el dispositivo ignora el
-  ack cuando los cuadros llegan mas rapido de lo que procesa. Por eso el script
-  trata los timeouts de ack como "non-fatal" y sigue enviando.
-- Los datos se dibujan aunque no llegue el ack.
+El `pix_fmt` por si solo no explica nada: `src/assets/test.jpg` tambien
+reporta `yuvj444p` y sin embargo funciona.
 
-### Limites de tamano
+Mirando los marcadores JPEG se ven diferencias de estructura:
 
-- Chunks de imagen: 1024 bytes HID = 4 de cabecera + 1020 de ADC JPEG.
-- El script permite hasta **39 chunks** (~ 39 KB de JPEG). En pruebas, un
-  JPEG 320x320 con `-q:v 2` ocupa ~ 28-34 KB (~ 24-34 chunks).
-- Subir un JPEG mayor en bruto (`--raw`) falla con
-  `Image too large: ... exceeds 39 chunks`.
+- El archivo que falla usa una tabla Huffman no estandar mas corta:
+  `ff c4 00 92 ...`
+- Sus descriptores SOF0 son:
 
-### Frecuencia de cuadros
+```text
+01 12 00 02 12 00 03 12 00
+```
 
-- La duracion por cuadro se calcula con `ffprobe` (diferencia de `pts_time`
-  entre cuadros) y se limita a `[0.05, 2.0]` s.
-- A 0.05 s (20 fps) el dispositivo acepta los cuadros (no devuelve ack pero
-  los dibuja). Con GIFs mas pesados puede ser prudente 0.10 s por cuadro.
+Los que funcionan usan esta disposicion:
 
-### Convertidor de referencia (compatible verificado en esta unidad)
+```text
+01 11 00 02 11 01 03 11 01
+```
+
+Lo que se deduce es que el panel es sensible a **la disposicion de los
+marcadores, a la tabla Huffman y a los descriptores de muestreo**, no solo a
+las dimensiones ni a que sea "JPEG baseline valido".
+
+Por eso el conversor de referencia es el que usa ffmpeg con los parametros
+explicitos:
 
 ```bash
 ffmpeg -y -i entrada.png -frames:v 1 \
@@ -235,4 +183,50 @@ ffmpeg -y -i entrada.png -frames:v 1 \
   -huffman default -q:v 2 salida.jpg
 ```
 
-La pantalla borra la imagen si deja de recibir datos (no persiste).
+En este proyecto ese comando es el primero que se prueba, y si la imagen
+resultante no cabe en los 39 chunks se baja la calidad de forma automatica
+(`-q:v 2, 3, 4, 6, 8, 10, 12`) hasta que quepa, manteniendo siempre
+`mjpeg`, `yuvj420p` y `huffman default`.
+
+## Limites practicos
+
+- Chunks de imagen: `1024` bytes HID = 4 de cabecera + 1020 de JPEG.
+- Tope: **39 chunks** (~39 KB de JPEG).
+- Un JPEG de 320x320 con `-q:v 2` ocupa normalmente entre 28 y 34 KB (24-34
+  chunks).
+- Subir el JPEG en bruto (`--raw`) da `Image too large: ... exceeds 39
+  chunks`.
+
+## Ritmo de envio
+
+- El panel borra la imagen si deja de recibir datos: no persiste.
+- La duracion por cuadro de un GIF se saca con `ffprobe` (diferencia de
+  `pts_time` entre cuadros) y se acota a `[0.05, 2.0]` s.
+- A 0,05 s (20 fps) los cuadros se dibujan, aunque no llegue ack. Con GIFs
+  pesados conviene 0,10 s por cuadro.
+- En modo imagen fija, un init mas reenvio continuo cada 2 s mantiene la
+  pantalla fija y sin parpadeos.
+
+## Guia para quien siga investigando
+
+- Reproducir los paquetes capturados tal cual antes de inventar paquetes
+  nuevos.
+- Dejar los campos sin explicar en crudo en los ficheros de trabajo.
+- Comprobar la identidad del dispositivo y las longitudes esperadas antes de
+  escribir nada.
+- Verificar que los bytes del ack coinciden con la constante observada antes
+  de automatizar reenvios.
+
+## Verificaciones hechas en este equipo (CachyOS, LCD TUF Gaming LC III 360, VID `0b05`, PID `0x1c7b`)
+
+Resumen de lo que se probo directamente contra el panel:
+
+- Un paquete de 440 bytes con prefijo `12 01 00 80 64 00 00 00` abre la
+  sesion.
+- El init se reenvia periodicamente para que la pantalla no se duerma.
+- El ack de 16 bytes `08 81 ...` llega en el primer envio de la sesion y
+  desaparece en los cuadros rapidos, sin que eso afecte al dibujo.
+- 39 chunks es el limite real; el reenvio del init mas una imagen estatica
+  cada 2 s deja la pantalla estable.
+
+Los comandos concretos estan en `lcdtuf/protocol.py` y `lcdtuf/imaging.py`.

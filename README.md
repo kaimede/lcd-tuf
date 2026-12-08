@@ -166,6 +166,18 @@ El daemon esta pensado para que no haya que tocar nada a mano:
 python3 -m unittest discover -s tests -v
 ```
 
+## Documentacion
+
+- [`docs/protocol.md`](docs/protocol.md): el protocolo USB del panel, los
+  hechos verificados en hardware y el comando de ffmpeg que produce un JPEG
+  compatible.
+- [`docs/servicio.md`](docs/servicio.md): como esta organizado el daemon, su
+  contrato de configuracion y las reglas de troceado.
+- [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md): problemas reales
+  encontrados y como se resolvieron.
+- [`docs/README-lcdd.md`](docs/README-lcdd.md): de donde viene el
+  conocimiento del protocolo y que parte es reimplementacion propia.
+
 ## Reconocimiento
 
 Este proyecto no seria posible sin el trabajo de **BeiyanYunyi** y su
@@ -175,8 +187,21 @@ bytes, JPEG 320x320) mediante capturas del software de ASUS.
 
 - El runtime es una reimplementacion propia en Python, no un fork ni binario
   compilado de `lcdd`.
-- `docs/protocol.md` y `docs/rust-service.md` contienen documentacion original
-  de `lcdd`, conservada con su reconocimiento.
+- De `lcdd` solo se reutiliza el conocimiento factual del protocolo. Los
+  documentos de `docs/` estan reescritos desde cero, con las mismas
+  observaciones tecnicas y su reconocimiento.
 - El repositorio `lcdd` fue eliminado tras documentar el protocolo; no se
   ejecuto codigo de terceros en ningun momento.
 - ASUS y toda la parte del protocolo son de sus respectivos autores.
+
+## Licencia
+
+MIT. Ver [LICENSE](LICENSE).
+
+## Nota sobre marcas
+
+ASUS, TUF Gaming, LC III 360 ARGB y Aura son marcas registradas o
+propiedad de ASUSTeK Computer Inc. y sus filiales. Este proyecto es un
+software independiente y sin relacion con ASUS: no esta afiliado, autorizado,
+validado ni respaldado por ASUS. El uso de los nombres de productos es
+meramente descriptivo, para indicar el hardware al que aplica el software.

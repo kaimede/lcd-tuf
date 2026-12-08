@@ -237,24 +237,34 @@ class DisplayEngine:
         unit = dashboard_cfg.get("temperature_unit", "celsius")
         clock_format = dashboard_cfg.get("time_format", "24h")
 
-        if self.mode == "temps":
-            image = dashboard.render_temps_card(unit=unit, time_format=clock_format)
-            png = self._tmpdir / "card.png"
-            image.save(png)
-            self._write_preview(png)
-            jpeg = self._tmpdir / "card.jpg"
-            imaging.convert_image(png, jpeg, self.rotate)
-            result = (prepare_packets(jpeg.read_bytes()), b"")
-        elif self.mode == "overlay":
-            base = self._base_image or dashboard.load_base_image(self._source())
-            image = dashboard.overlay_temps(base, unit=unit)
-            png = self._tmpdir / "overlay.png"
-            image.save(png)
-            self._write_preview(png)
-            jpeg = self._tmpdir / "overlay.jpg"
-            imaging.convert_image(png, jpeg, self.rotate)
-            result = (prepare_packets(jpeg.read_bytes()), b"")
-        else:
+        try:
+            if self.mode == "temps":
+                image = dashboard.render_temps_card(unit=unit,
+                                                   time_format=clock_format)
+                png = self._tmpdir / "card.png"
+                image.save(png)
+                self._write_preview(png)
+                jpeg = self._tmpdir / "card.jpg"
+                imaging.convert_image(png, jpeg, self.rotate)
+                result = (prepare_packets(jpeg.read_bytes()), b"")
+            elif self.mode == "overlay":
+                base = self._base_image or dashboard.load_base_image(self._source())
+                image = dashboard.overlay_temps(base, unit=unit)
+                png = self._tmpdir / "overlay.png"
+                image.save(png)
+                self._write_preview(png)
+                jpeg = self._tmpdir / "overlay.jpg"
+                imaging.convert_image(png, jpeg, self.rotate)
+                result = (prepare_packets(jpeg.read_bytes()), b"")
+            else:
+                return None
+        except Exception as exc:
+            # Un contenido que no se puede preparar no debe tumbar el
+            # servicio: se avisa y se sigue con el ultimo cuadro valido.
+            self.content_error = str(exc)
+            self.log(f"Error preparando el cuadro: {exc}", "warn")
+            if self._live_cache is not None:
+                return self._live_cache
             return None
 
         self._live_cache = result
@@ -345,7 +355,7 @@ class DisplayEngine:
                 self.cycles += 1
             except Exception as exc:
                 self.last_error = str(exc)
-                self.log(f"Error en el ciclo de envio: {exc}")
+                self.log(f"Error en el ciclo de envio: {exc}", "error")
                 self.disconnect()
             if self.mode == "gif":
                 continue

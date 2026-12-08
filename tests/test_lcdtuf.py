@@ -146,6 +146,29 @@ class TestDashboardUnits(unittest.TestCase):
         self.assertRegex(sensors.read_clock("12h"), r"^\d{2}:\d{2}:\d{2} (AM|PM)$")
 
 
+class TestSizeLimit(unittest.TestCase):
+    """El JPEG siempre tiene que caber en los 39 chunks del LCD."""
+
+    def test_converted_images_fit(self):
+        from lcdtuf.protocol import MAX_CHUNKS, PAYLOAD_LEN
+
+        limite = MAX_CHUNKS * PAYLOAD_LEN
+        candidatas = [
+            REPO / "screen.jpg",
+            Path.home() / "Descargas/1273320.jpg",
+            Path.home() / "Imágenes/wallhaven-4vk663.png",
+        ]
+        for ruta in candidatas:
+            if not ruta.exists():
+                continue
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "o.jpg"
+                imaging.convert_image(ruta, out)
+                self.assertLessEqual(
+                    out.stat().st_size, limite,
+                    f"{ruta.name} no cabe en el LCD")
+
+
 class TestLayout(unittest.TestCase):
     """El texto no puede salirse de los 320 px de la pantalla."""
 

@@ -18,13 +18,13 @@ color = true
 
 [source]
 # Ruta de la imagen o GIF. Relativa al directorio de este fichero (basedir).
-path = "./screen.jpg"
+path = "/home/luis/Imágenes/wallpaper/6672.jpg"
 # Rotacion en grados: 0, 90, 180 o 270.
 rotate_degrees = 0
 
 [display]
 # image | gif | temps | overlay
-mode = "temps"
+mode = "overlay"
 # Milisegundos entre re-envios de la imagen.
 interval_ms = 2000
 # Cada cuanto se vuelve a pintar el cuadro (temperaturas).

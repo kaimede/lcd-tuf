@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .protocol import MAX_CHUNKS
+from .protocol import MAX_CHUNKS, PAYLOAD_LEN
 
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
@@ -20,12 +20,17 @@ MIN_FRAME_DELAY = 0.05
 MAX_FRAME_DELAY = 2.0
 
 # ffmpeg verificado en esta unidad (docs/protocol.md).
+# Solo se vary -q:v: el resto (mjpeg, yuvj420p, huffman default) es lo que
+# hace que el firmware acepte el JPEG.
 JPEG_ARGS = [
     "-c:v", "mjpeg",
     "-pix_fmt", "yuvj420p",
     "-huffman", "default",
     "-q:v", "2",
 ]
+
+# Escalera de calidad: se usa la primera que quepa en los 39 chunks.
+QUALITY_LADDER = [2, 3, 4, 6, 8, 10, 12]
 
 
 class ImageError(RuntimeError):
@@ -43,22 +48,83 @@ def _rotate_filter(rotate_degrees: int) -> str:
     return vf
 
 
+# Calidad que funciono por ultima vez para cada imagen, para no
+# reintentar la escalera completa en cada ciclo.
+_QUALITY_CACHE: dict[str, int] = {}
+
+
+def _quality_key(output_path: Path, rotate_degrees: int) -> str:
+    """Clave del cache de calidad.
+
+    Se usa la ruta de salida (estable por modo) y no la de entrada: en el
+    modo overlay el PNG de entrada se regenera en cada ciclo, asi que su
+    mtime cambiaria y el cache no serviria de nada.
+    """
+    return f"{output_path}|{rotate_degrees}"
+
+
 def convert_image(input_path: Path, output_path: Path, rotate_degrees: int = 0) -> Path:
-    """Convierte cualquier imagen a JPEG 320x320 compatible."""
+    """Convierte cualquier imagen a JPEG 320x320 compatible.
+
+    El LCD solo admite 39 chunks (~39 KB). Las imagenes con mucho detalle
+    (fotos, wallpapers) se salen de ese limite con la calidad por defecto,
+    asi que se va bajando la calidad hasta que el JPEG quepa.
+    """
     output_path = Path(output_path)
     if FFMPEG:
-        cmd = [
-            FFMPEG, "-y", "-i", str(input_path),
-            "-frames:v", "1",
-            "-vf", _rotate_filter(rotate_degrees),
-            *JPEG_ARGS,
-            str(output_path),
-        ]
-        result = subprocess.run(cmd, capture_output=True)
-        if result.returncode != 0:
-            stderr = result.stderr.decode("utf-8", "replace").strip()
-            raise ImageError(f"ffmpeg fallo ({result.returncode}): {stderr[-500:]}")
-        return output_path
+        limite = MAX_CHUNKS * PAYLOAD_LEN
+        clave = _quality_key(output_path, rotate_degrees)
+        cacheada = _QUALITY_CACHE.get(clave)
+        escalera = list(QUALITY_LADDER)
+        if cacheada and cacheada in escalera:
+            # primero se prueba la calidad que ya funciono con esta imagen
+            escalera.remove(cacheada)
+            escalera.insert(0, cacheada)
+        ultimo_error = ""
+        for calidad in escalera:
+            cmd = [
+                FFMPEG, "-y", "-i", str(input_path),
+                "-frames:v", "1",
+                "-vf", _rotate_filter(rotate_degrees),
+                "-c:v", "mjpeg",
+                "-pix_fmt", "yuvj420p",
+                "-huffman", "default",
+                "-q:v", str(calidad),
+                str(output_path),
+            ]
+            result = subprocess.run(cmd, capture_output=True)
+            if result.returncode != 0:
+                stderr = result.stderr.decode("utf-8", "replace").strip()
+                raise ImageError(f"ffmpeg fallo ({result.returncode}): {stderr[-500:]}")
+            tamano = output_path.stat().st_size
+            if tamano <= limite:
+                if calidad != cacheada:
+                    _QUALITY_CACHE[clave] = calidad
+                    print(f"Ajustada la calidad a q:v={calidad} "
+                          f"({tamano} bytes) para que quepa en el LCD")
+                return output_path
+            ultimo_error = (f"La imagen ocupa {tamano} bytes y el LCD admite "
+                            f"{limite} (39 chunks)")
+        raise ImageError(ultimo_error or "La imagen no cabe en el LCD")
+    return _convert_with_pillow(input_path, output_path, rotate_degrees)
+
+
+def _convert_with_pillow(input_path: Path, output_path: Path,
+                         rotate_degrees: int = 0) -> Path:
+    """Respaldo cuando no hay ffmpeg."""
+    from PIL import Image
+
+    with Image.open(input_path) as im:
+        im = im.convert("RGB")
+        if rotate_degrees:
+            im = im.rotate(-rotate_degrees, expand=True)
+        im = im.resize((320, 320), Image.LANCZOS)
+        limite = MAX_CHUNKS * PAYLOAD_LEN
+        for calidad in (88, 80, 70, 60, 50):
+            im.save(output_path, format="JPEG", quality=calidad, subsampling=2)
+            if output_path.stat().st_size <= limite:
+                return output_path
+    raise ImageError("La imagen no cabe en el LCD")
 
     from PIL import Image
 

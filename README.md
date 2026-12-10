@@ -129,6 +129,33 @@ level = "info"            # debug | info | warn | error
 
 La GUI escribe este fichero cuando pulsas "Aplicar ahora".
 
+## GIFs para el panel
+
+En el repo hay dos GIFs de ejemplo: `cyber-punk.gif` y `gamer.gif` (pixel art
+8-bit, 29 cuadros, 12 fps). Para usar el ultimo:
+
+```toml
+[source]
+path = "./gamer.gif"
+rotate_degrees = 180
+
+[display]
+mode = "gif"
+```
+
+El daemon relee el GIF cada vez que cambia la configuracion, asi que no hace
+falta reiniciar el servicio para cambiar de GIF.
+
+Antes de poner un GIF en el panel conviene comprobar que cada cuadro cabe en
+los 39 chunks del LCD y que los tiempos estan dentro de rango:
+
+```bash
+python3 scripts/check-gif.py gamer.gif --overlay
+```
+
+El pipeline para generar uno nuevo (arte base -> cuadros -> GIF) y sus limites
+estan en [docs/gif-gamer.md](docs/gif-gamer.md).
+
 ## Recuperacion automatica
 
 El daemon esta pensado para que no haya que tocar nada a mano:

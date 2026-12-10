@@ -311,6 +311,75 @@ class TestImaging(unittest.TestCase):
                 self.assertLess(delay, imaging.MAX_FRAME_DELAY)
 
 
+class TestGifCheck(unittest.TestCase):
+    """Verificacion de GIFs para el panel (lcdtuf.gifcheck)."""
+
+    def _encode_gif(self, tmp: Path, imagenes, fps: int = 12) -> Path:
+        """Codifica un GIF igual que lo hace scripts/build-gamer-gif.sh."""
+        import subprocess
+
+        if not imaging.ffmpeg_available():
+            self.skipTest("no hay ffmpeg")
+        cuadros = Path(tmp) / "cuadros"
+        cuadros.mkdir()
+        for indice, imagen in enumerate(imagenes):
+            imagen.save(cuadros / f"{indice:04d}.png")
+        gif = Path(tmp) / "prueba.gif"
+        subprocess.run(
+            [
+                imaging.FFMPEG, "-y", "-v", "error", "-framerate", str(fps),
+                "-i", str(cuadros / "%04d.png"),
+                "-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+                "-loop", "0", str(gif),
+            ],
+            check=True,
+        )
+        return gif
+
+    def test_check_gif_ok(self):
+        from PIL import Image
+
+        from lcdtuf.gifcheck import check_gif
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gif = self._encode_gif(
+                Path(tmp),
+                [Image.new("RGB", (320, 320), (i * 20 % 256, 40, 90))
+                 for i in range(12)],
+            )
+            info = check_gif(gif)
+            self.assertEqual(info["cuadros"], 12)
+            self.assertLessEqual(info["jpeg_max"], info["limite"])
+            self.assertGreater(info["margen"], 0)
+            self.assertGreaterEqual(info["delay_min"], imaging.MIN_FRAME_DELAY)
+            self.assertLessEqual(info["delay_max"], imaging.MAX_FRAME_DELAY)
+
+    def test_check_gif_fails_when_frame_is_too_big(self):
+        import random
+
+        from PIL import Image
+
+        from lcdtuf.gifcheck import GifError, check_gif
+
+        aleatorio = random.Random(7)
+        ruido = Image.new("RGB", (320, 320))
+        ruido.putdata([
+            (aleatorio.randrange(256), aleatorio.randrange(256),
+             aleatorio.randrange(256))
+            for _ in range(320 * 320)
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            gif = self._encode_gif(Path(tmp), [ruido])
+            with self.assertRaises(GifError):
+                check_gif(gif)
+
+    def test_check_gif_missing_file(self):
+        from lcdtuf.gifcheck import GifError, check_gif
+
+        with self.assertRaises(GifError):
+            check_gif(Path("/nonexistent/nao-existe.gif"))
+
+
 class TestDashboard(unittest.TestCase):
     def test_card_size(self):
         image = dashboard.render_temps_card()

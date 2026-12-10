@@ -18,7 +18,7 @@ color = true
 
 [source]
 # Ruta de la imagen o GIF. Relativa al directorio de este fichero (basedir).
-path = "/home/luis/Documentos/lcd-tuf/cyber-punk.gif"
+path = "/home/luis/Documentos/lcd-tuf/gamer.gif"
 # Rotacion en grados: 0, 90, 180 o 270.
 rotate_degrees = 180
 

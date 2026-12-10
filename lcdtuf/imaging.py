@@ -188,6 +188,15 @@ def extract_gif_frames(input_path: Path, tmp_dir: Path,
                        rotate_degrees: int = 0) -> list[tuple[Path, float]]:
     """Extrae los cuadros del GIF con su duracion."""
     tmp_dir = Path(tmp_dir)
+    # Los cuadros de un GIF anterior pueden seguir en el directorio: si el
+    # nuevo tiene menos cuadros, los sobrantes se cuelan en la lista y los
+    # delays dejan de cuadrar (el GIF se reproduce a 2 s por cuadro). Se
+    # borra lo que haya antes de extraer.
+    for viejo in tmp_dir.glob("frame_*.jpg"):
+        try:
+            viejo.unlink()
+        except OSError:
+            pass
     if FFMPEG:
         subprocess.run(
             [

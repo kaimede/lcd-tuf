@@ -270,6 +270,46 @@ class TestImaging(unittest.TestCase):
                 self.assertGreaterEqual(delay, imaging.MIN_FRAME_DELAY)
                 self.assertLessEqual(delay, imaging.MAX_FRAME_DELAY)
 
+    def test_gif_frames_drops_stale_frames(self):
+        """Al extraer otro GIF mas corto no deben quedar cuadros viejos.
+
+        Si sobran, los delays no cuadran con el numero de cuadros y el GIF
+        se reproduce a 2 s por cuadro (el maximo) en vez de al ritmo real.
+        """
+        import subprocess
+
+        if not imaging.ffmpeg_available():
+            self.skipTest("no hay ffmpeg")
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            largos, cortos = tmp / "largo.gif", tmp / "corto.gif"
+            for destino, numero in ((largos, 12), (cortos, 4)):
+                cuadros = tmp / f"c_{numero}"
+                cuadros.mkdir()
+                for indice in range(numero):
+                    Image.new("RGB", (320, 320),
+                              (indice * 20 % 256, 40, 90)).save(
+                                  cuadros / f"{indice:04d}.png")
+                subprocess.run(
+                    [
+                        imaging.FFMPEG, "-y", "-v", "error", "-framerate", "12",
+                        "-i", str(cuadros / "%04d.png"),
+                        "-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+                        "-loop", "0", str(destino),
+                    ],
+                    check=True,
+                )
+
+            destino = tmp / "cuadros"
+            destino.mkdir()
+            imaging.extract_gif_frames(largos, destino, 0)
+            frames = imaging.extract_gif_frames(cortos, destino, 0)
+            self.assertEqual(len(frames), 4)
+            for _, delay in frames:
+                self.assertLess(delay, imaging.MAX_FRAME_DELAY)
+
 
 class TestDashboard(unittest.TestCase):
     def test_card_size(self):

@@ -36,6 +36,17 @@ Eso instala el servicio systemd `lcd-tuf.service` (como root, porque abrir
 prepara `config.toml` rellenando lo que falte (no hay rutas absolutas ni
 nombres de usuario en el repo: todo se deduce de donde este el proyecto).
 
+El codigo que ejecuta el servicio se instala en `/usr/lib/lcd-tuf`, propiedad
+de root; la configuracion se queda en tu home. La separacion es a proposito:
+el servicio corre como root, asi que el codigo no puede vivir en un
+directorio que puedas escribir tu.
+
+Para ver lo que se haria sin tocar nada (no hace falta root):
+
+```bash
+./scripts/install.sh --dry-run
+```
+
 El instalador **no instala nada del sistema**: comprueba las dependencias y
 te dice que paquetes faltan segun tu distro. Si prefieres tambien poder usar
 el panel sin root, instala la regla udev:
@@ -146,15 +157,16 @@ interface_init = 0
 interface_bulk = 1
 
 [source]
-path = "./screen.jpg"     # relativa al directorio de este fichero
-rotate_degrees = 0
+path = "./gamer.gif"       # relativa al directorio de este fichero
+rotate_degrees = 180
 
 [display]
-mode = "image"             # image | gif | temps | overlay
-interval_ms = 2000         # ms entre re-envios
+mode = "gif"              # image | gif | temps | overlay
+interval_ms = 2000        # ms entre re-envios
 refresh_interval_ms = 1000 # cada cuanto se vuelve a pintar
-raw = false
-brightness = 100         # brillo del panel (0-100)
+raw = false               # envia el JPEG sin convertir
+overlay_temps = true      # barra de temperaturas sobre el GIF
+brightness = 100          # brillo del panel (0-100)
 
 [dashboard]
 time_format = "24h"        # 24h | 12h
@@ -167,10 +179,13 @@ reload_check_interval_ms = 500
 
 [daemon]
 socket_path = "/run/lcd-tuf/control.sock"
+preview_path = "/run/lcd-tuf/preview.png" # dentro del runtime_dir
+runtime_dir = "/run/lcd-tuf"
 control_user = ""         # vacio = el propietario de este fichero
 
 [logging]
 level = "info"            # debug | info | warn | error
+color = true
 ```
 
 El fichero **no lleva rutas absolutas**: `source.path` es relativa al
@@ -178,7 +193,9 @@ directorio del propio TOML, asi que el repositorio se puede clonar donde sea.
 `control_user` vacio significa "el daemon deduce el usuario del propietario
 de este fichero"; el instalador lo rellena con el usuario que instala.
 
-La GUI escribe este fichero cuando pulsas "Aplicar ahora".
+La GUI escribe este fichero cuando pulsas "Aplicar ahora", y solo manda las
+claves que has cambiado: lo que edites a mano mientras la ventana esta
+abierta no se pierde.
 
 ## GIFs para el panel
 

@@ -304,6 +304,85 @@ class TestPortabilidad(unittest.TestCase):
             self.assertNotEqual(modo & 0o006, 0o006,
                                 "el socket no puede ser escribible por otros")
 
+    def test_el_socket_nace_solo_para_el_dueno(self):
+        """La ventana entre bind() y chmod() no debe abrir el socket."""
+        import os
+        import socket
+        import stat
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_path = Path(tmp) / "control.sock"
+            config = config_mod.default_config()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=socket_path,
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            servidor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                daemon._bind_control_socket(servidor)
+                modo = stat.S_IMODE(os.stat(socket_path).st_mode)
+                self.assertEqual(modo, 0o600)
+            finally:
+                servidor.close()
+
+    def test_no_se_arranca_si_ya_hay_un_daemon(self):
+        """Un segundo daemon no puede robarle el socket al primero."""
+        import socket
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_path = Path(tmp) / "control.sock"
+            primero = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            primero.bind(str(socket_path))
+            primero.listen(1)
+            try:
+                config = config_mod.default_config()
+                daemon = daemon_mod.LcdDaemon(
+                    config, None,
+                    socket_path=socket_path,
+                    runtime_dir=Path(tmp),
+                    preview_path=Path(tmp) / "preview.png",
+                )
+                self.addCleanup(daemon.engine.close)
+                with self.assertRaises(RuntimeError):
+                    daemon._start_control_server()
+            finally:
+                primero.close()
+
+    def test_stop_no_borra_el_socket_de_otro(self):
+        import socket
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_path = Path(tmp) / "control.sock"
+            config = config_mod.default_config()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=socket_path,
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            daemon._start_control_server()
+            # Otro proceso ocupa el sitio del socket.
+            socket_path.unlink()
+            otro = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            otro.bind(str(socket_path))
+            otro.listen(1)
+            try:
+                daemon.stop()
+                self.assertTrue(socket_path.exists(),
+                                "no debe borrar el socket de otro daemon")
+            finally:
+                otro.close()
+
     def test_init_rellena_lo_que_falta(self):
         import argparse
 

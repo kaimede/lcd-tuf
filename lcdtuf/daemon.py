@@ -77,6 +77,9 @@ class LcdDaemon:
         self._stop = threading.Event()
         self._server: socket.socket | None = None
         self._threads: list[threading.Thread] = []
+        # Inodo del socket que enlazamos: para no borrar, al parar, el
+        # socket de otro daemon que se haya puesto en su lugar.
+        self._socket_inode: int | None = None
         # Serializa los cambios de configuracion: el watcher del TOML y
         # los comandos del socket pueden tocar la config a la vez.
         self._config_lock = threading.Lock()
@@ -150,8 +153,11 @@ class LcdDaemon:
                 pass
         self.engine.close()
         try:
-            if self.socket_path.exists():
-                self.socket_path.unlink()
+            # Solo se borra el socket que enlazamos nosotros: si otro
+            # daemon se ha puesto en su lugar, su socket se deja intacto.
+            if self.socket_path.exists() and self._socket_inode is not None:
+                if os.stat(self.socket_path).st_ino == self._socket_inode:
+                    self.socket_path.unlink()
         except OSError:
             pass
         self.log("Daemon detenido")
@@ -166,23 +172,60 @@ class LcdDaemon:
     # ------------------------------------------------------------------
     # Socket de control
     # ------------------------------------------------------------------
+    def _bind_control_socket(self, server: socket.socket) -> None:
+        """Enlaza el socket sin dejar una ventana de permisos abiertos.
+
+        El socket nace con los permisos del umask del proceso. Con 0177
+        nace en 0600 (solo el dueno), de modo que entre el bind() y el
+        chmod posterior nadie mas puede conectarse.
+        """
+        umask_anterior = os.umask(0o177)
+        try:
+            server.bind(str(self.socket_path))
+        finally:
+            os.umask(umask_anterior)
+
     def _start_control_server(self) -> None:
         if self.socket_path.exists():
+            if self._socket_is_alive():
+                raise RuntimeError(
+                    f"Ya hay un daemon escuchando en {self.socket_path}")
             try:
                 self.socket_path.unlink()
             except OSError:
                 pass
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server.bind(str(self.socket_path))
+        self._bind_control_socket(server)
         server.listen(8)
         server.settimeout(0.5)
         self._server = server
+        try:
+            self._socket_inode = os.stat(self.socket_path).st_ino
+        except OSError:
+            self._socket_inode = None
         self._apply_socket_permissions()
         thread = threading.Thread(target=self._accept_loop, name="control",
                                   daemon=True)
         thread.start()
         self._threads.append(thread)
+
+    def _socket_is_alive(self) -> bool:
+        """True si alguien esta escuchando ya en el socket.
+
+        Un socket que nadie escucha se puede borrar: es un fichero
+        huerfano de un daemon que murio. Si responde, el daemon esta vivo
+        y hay que negarse a arrancar para no robarle el socket.
+        """
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.settimeout(0.5)
+            probe.connect(str(self.socket_path))
+        except (OSError, socket.timeout):
+            return False
+        finally:
+            probe.close()
+        return True
 
     def _resolve_control_user(self) -> str:
         """Usuario que puede hablar con el socket de control.
@@ -374,7 +417,11 @@ def run_daemon(config_path: Path | str | None = None,
         return 2
 
     daemon = LcdDaemon(config, config_path, socket_path)
-    daemon.start()
+    try:
+        daemon.start()
+    except RuntimeError as exc:
+        _log(str(exc), "error")
+        return 1
 
     def handle_signal(signum, frame):
         _log(f"Senal {signum} recibida, cerrando...")

@@ -1,0 +1,128 @@
+# Mejoras de lcd-tuf: bugs, seguridad, rendimiento y red de seguridad
+
+Documento de feature (ODD). Especificacion: `docs/plan-mejoras.md` (revision
+verificada por ejecucion sobre el commit `6cd885b`, con un delta de segunda
+revision en su seccion 10). Implementar aqui significa cerrar cada punto de
+ese informe, en el orden de sus fases, con test primero.
+
+## Specs
+
+Las cadenas entre comillas son literales: taken del pedido del usuario y del
+informe `docs/plan-mejoras.md`. Cada `S#` es un criterio comprobable.
+
+**S1 (raiz de ejecucion root)** - "El daemon corre como root y hace import lcdtuf desde PYTHONPATH=/home/luis/Documentos/lcd-tuf, un directorio propiedad de luis." El servicio no debe ejecutar codigo propiedad de un usuario sin privilegios; el codigo vive en una ruta de root y el `config.toml` en el home del usuario.
+
+**S2 (escritura arbitraria como root)** - "preview escrito en: <tmp>/destino/sub/atribuido.png", "permisos: 0o644 uid: 0 (root)", "dirs creados fuera del runtime_dir: ['destino/sub', 'destino/sub/atribuido.png']". El daemon no debe crear directorios ni escribir ficheros fuera de su `runtime_dir` por indicacion del TOML.
+
+**S3 (socket escribible por cualquiera)** - "daemon.py:226 cae a 0666 - escribible por cualquier usuario local - cuando no puede deducir el control_user". El socket de control nunca debe quedar con permisos de escritura para el grupo `other`.
+
+**S4 (inyeccion de tablas TOML)** - "-> TOML CORRUPTO: Cannot declare ('daemon',) twice". Una clave con salto de linea no puede inyectar cabeceras de tabla en el TOML escrito, ni con tomlkit ni con el respaldo `dumps_toml`.
+
+**S5 (vista previa rota en modo image)** - "MODO IMAGE -> existe: False <- deberia ser True" y "content_error: None <- el error desaparece". En modo `image` el fichero de vista previa debe escribirse, y un error al prepararlo debe quedar registrado en `content_error`, no tragado.
+
+**S6 (carrera de permisos del socket)** - "carrera entre bind() y chmod()". Entre `bind()` y el ajuste de permisos el socket no debe ser conectable por terceros.
+
+**S7 (secuestro de instancia)** - Antes de borrar un socket existente, el daemon debe comprobar si responde; si responde, no debe arrancar. Al parar, solo debe borrar el socket que el mismo proceso enlazo.
+
+**S8 (socket sin autenticacion de par)** - "no hay autenticacion: nada de token ni SO_PEERCRED". El daemon debe comprobar las credenciales del par (`SO_PEERCRED`) contra el usuario de control.
+
+**S9 (configuracion corrupta sin capturar)** - "la CLI revienta con excepcion sin capturar (cmd_status, cmd_doctor, cmd_init -> ValueError) y la GUI no abre". Un TOML invalido debe producir un mensaje claro, no un traceback, en la CLI y en la GUI.
+
+**S10 (perdida de ediciones manuales)** - "apply ok: True / daemon tras apply -> celsius <- edicion perdida". La GUI debe enviar solo las claves que el usuario cambio, nunca la configuracion completa.
+
+**S11 (lectura partida del ack)** - "read_exact no lee exactamente N bytes". La confirmacion del dispositivo debe leerse completa o fallar por timeout, nunca por una lectura parcial.
+
+**S12 (install sin verificar)** - "install.sh no escapa la ruta (& en la ruta genera ExecStart=...dir__REPO__con__REPO__amp/..., verificado)" y la instalacion debe comprobar que el servicio queda activo.
+
+**S13 (unidad sin endurecer)** - "la unidad systemd sin ProtectSystem/NoNewPrivileges". La unidad debe declarar las restricciones que no rompan el acceso a `/dev/hidraw*`.
+
+**S14 (GUI congelada por trabajo bloqueante)** - "La GUI performs blocking network + CPU work on the GTK main loop". El poll de estado no puede bloquear el hilo principal de GTK mas alla del timeout del cliente.
+
+**S15 (ffmpeg sin timeout)** - Ninguna llamada a ffmpeg o ffprobe puede quedar bloqueada indefinidamente; el motor no puede quedarse con el lock tomado sin dejar rastro.
+
+**S16 (framing del socket)** - Una peticion mayor de 1 MB debe rechazarse con error explicito; el cliente debe leer una sola respuesta completa y acotada.
+
+**S17 (datos muertos en el panel)** - El campo de temperatura de GPU no debe depender de una clave que `read_temps()` no puede producir ("nvidia").
+
+**S18 (cobertura automatica)** - "no hay CI ni linter, asi que nada de esto se detecta solo". El repositorio debe ejecutar la suite de tests de forma automatica.
+
+**S19 (reglas del repo desactualizadas)** - "`AGENTS.md` esta desactualizado: dice '27 tests' (hay 42)".
+
+## Tasks
+
+Una linea por commit. `F1`-`F4` son las fases del plan; `T#` el commit.
+Ruta: `inline` (el padre lo hace) o `worker` (subagente con superficie de
+edicion acotada). Ningun commit sale de la rama de trabajo sin pasar `R1`.
+
+| ID | Spec | Ruta | Commit |
+|---|---|---|---|
+| T1 | S10 | inline | `Fix GUI config apply overwriting manual edits` |
+| T2 | S11 | inline | `Report the device ack in GIF mode` |
+| T3 | S5 | inline | `Write the preview file in image mode` |
+| T4 | S11 | inline | `Read the full ack reply from the device` |
+| T5 | S5 | inline | `Keep GIF frame delays aligned with their frames` |
+| T6 | S5 | inline | `Share the quality cache between GIF frames` |
+| T7 | S19 | inline | `Remove the unreachable Pillow fallback block` |
+| T8 | S19 | inline | `Move the license header to the top of every module` |
+| T9 | S5 | inline | `Validate the raw image before sending it` |
+| T10 | S9 | inline | `Report config errors instead of raising` |
+| T11 | S12 | inline | `Escape the repository path in the installer templates` |
+| T12 | S12 | inline | `Check that the service is running after the installation` |
+| T13 | S3 | inline | `Restrict the control socket when the owner cannot be resolved` |
+| T14 | S8 | inline | `Check the peer credentials of the control socket` |
+| T15 | S6 | inline | `Close the permission race on the control socket` |
+| T16 | S4 | inline | `Validate the config keys that arrive through the socket` |
+| T17 | S2 | inline | `Keep the preview inside the runtime directory` |
+| T18 | S1 | inline | `Move the daemon code out of the user home directory` |
+| T19 | S13 | inline | `Harden the systemd unit` |
+| T20 | S16 | inline | `Reject oversized control socket requests` |
+| T21 | S7 | inline | `Limit the concurrent clients of the control socket` |
+| T22 | S5 | inline | `Cache the local preview in the GUI` |
+| T23 | S5 | worker | `Prepare content without blocking the send loop` |
+| T24 | S11 | inline | `Count only successful cycles` |
+| T25 | S15 | inline | `Fix the GIF extraction directory and error handling` |
+| T26 | S17 | inline | `Read every hwmon temperature sensor` |
+| T27 | S17 | inline | `Keep the CPU usage sample per caller` |
+| T28 | S9 | inline | `Validate the dashboard settings` |
+| T29 | S10 | inline | `Store a relative path when the GUI picks an image` |
+| T30 | S17 | inline | `Expose the temperature unit and clock format in the GUI` |
+| T31 | S14 | worker | `Poll the daemon status off the GTK main loop` |
+| T32 | S15 | inline | `Stop the engine thread before cleaning its temporary files` |
+| T33 | S15 | inline | `Bound every ffmpeg and ffprobe call with a timeout` |
+| T34 | S14 | inline | `Use a private temporary directory for the GUI preview` |
+| T35 | S7 | inline | `Refresh the control socket path and the daemon status in the GUI` |
+| T36 | S17 | inline | `Show a real GPU temperature or label it as unavailable` |
+| T37 | S18 | inline | `Add a CI workflow for the test suite` |
+| T38 | S18 | inline | `Add ruff with a minimal configuration` |
+| T39 | S19 | inline | `Update the agent rules and the README` |
+| T40 | S19 | inline | `Clean the ignored files and the stale backup` |
+
+Fases: F1 = T1-T12 (bugs visibles), F2 = T13-T21 (seguridad), F3 = T22-T36
+(rendimiento y robustez), F4 = T37-T40 (red de seguridad). T7 y T8 no llevan
+test porque no cambian comportamiento observable.
+
+## Log
+
+**L1** (pedido original, literal): "hola" ... "explora y propon mejoras"
+
+**L2** (revision del usuario, literal): "esto es lo mismo que encontraste? Lo mas grave: el servicio root ejecuta codigo de un directorio tuyo" seguido del informe con los bloques 3.1 a 3.7, 2.1 a 2.11, 4.1 a 4.4, 5.1 a 5.10 y 6.1 a 6.9. El usuario confirmo que el informe de `docs/plan-mejoras.md` es la base valida ("Actualice el informe completo: 11 bugs, 7 hallazgos de seguridad, 10 de robustez, 8 de proceso, plan en 4 fases (31 commits) y la tabla de como se verifico cada punto").
+
+**L3** (decisiones del usuario):
+- "Primero fusionar los dos planes" -> bajar `docs/plan-mejoras.md` a git y anexar el delta de la segunda revision (seccion 10, D1-D9) con sus matices, sin tocar codigo todavia.
+- Decision de la sesion anterior citada en L2: "Si quieres, empiezo por Fase 2 (seguridad)".
+
+**L4** (evidencia de esta sesion):
+- Confirmado por ejecucion: `_write_preview(<objeto PIL>)` no crea el PNG y no deja error (S5).
+- Confirmado por ejecucion: `dumps_toml` escribe el salto de linea sin escapar y el TOML resultante lo rechaza el parser (S4).
+- Confirmado por ejecucion: `tomlkit 0.15.3` SI esta instalado en esta maquina, asi que el camino real de `save_config` es tomlkit; la inyeccion solo se activa sin tomlkit. Alcance corregido en la seccion 10.1.
+- Confirmado por lectura de la unidad instalada: `PYTHONPATH=/home/luis/Documentos/lcd-tuf`, sin `User=`, con `Restart=always` (S1).
+- Confirmado por lectura: `grep -c "def test_"` = 42 metodos de test; `AGENTS.md` dice 27 (S19).
+- Delta propio de esta sesion (D1-D9, seccion 10 del plan) anadido al informe original.
+
+**L5** (proceso): la revision original de esta sesion no busco `docs/plan-mejoras.md` y propuso un informe paralelo. El archivo existia sin versionar desde el 11-dic. Para que no se pierda otra vez: versionarlo en el primer commit de este documento.
+
+**L6** (frontera de commit y base de rama):
+- Commit que versiona el plan y este documento: `9c1d590` ("Add the improvement plan and merge the second review"), rama `chore/plan-mejoras`.
+- La rama parte de `feat/gif-gamer` (6cd885b), **no de `main`**: `main` esta 8 commits atras y el informe se hizo sobre el estado de `feat/gif-gamer`. Publicar esta rama implica publicar tambien esos 8 commits.
+- El commit es solo documentacion (875 lineas anadidas: 753 del informe que estaba sin versionar y 122 de este documento). No hay codigo ni tests en el.
+- `AGENTS.md.bak.1796747145` sigue sin versionar a proposito: su limpieza es T40 (fase F4).

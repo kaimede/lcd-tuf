@@ -107,6 +107,10 @@ La GUI no abre el dispositivo: habla con el daemon por un socket UNIX en
 `[daemon] control_user`). Si el daemon esta parado, la GUI guarda la
 configuracion y muestra una vista previa local.
 
+El acceso del menu usa un icono propio del proyecto
+(`assets/lcd-tuf.svg`, pixel art 8-bit como los GIF del panel); el
+instalador lo deja en el tema de iconos del sistema y del usuario.
+
 ## CLI
 
 ```bash

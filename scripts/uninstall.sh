@@ -46,6 +46,13 @@ rm -f "$UNIT"
 systemctl daemon-reload
 rm -f "$TARGET_HOME/.local/share/applications/lcd-tuf.desktop"
 rm -f "$TARGET_HOME/.local/bin/lcd-tuf"
+rm -f /usr/share/icons/hicolor/scalable/apps/lcd-tuf.svg
+rm -f /usr/share/icons/hicolor/128x128/apps/lcd-tuf.png
+rm -f "$TARGET_HOME/.local/share/icons/hicolor/scalable/apps/lcd-tuf.svg"
+rm -f "$TARGET_HOME/.local/share/icons/hicolor/128x128/apps/lcd-tuf.png"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
 
 if [[ $REMOVE_UDEV -eq 1 && -f "$UDEV_RULE" ]]; then
     rm -f "$UDEV_RULE"

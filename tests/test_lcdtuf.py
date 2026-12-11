@@ -177,6 +177,19 @@ class TestPortabilidad(unittest.TestCase):
         desktop = (REPO / "scripts/lcd-tuf.desktop").read_text(encoding="utf-8")
         self.assertIn("__BIN__", desktop)
 
+    def test_icono_del_lanzador(self):
+        """El lanzador debe usar el icono propio, no uno generico."""
+        from PIL import Image
+
+        desktop = (REPO / "scripts/lcd-tuf.desktop").read_text(encoding="utf-8")
+        self.assertIn("Icon=lcd-tuf", desktop)
+        svg = REPO / "assets/lcd-tuf.svg"
+        png = REPO / "assets/lcd-tuf.png"
+        self.assertTrue(svg.exists())
+        self.assertTrue(png.exists())
+        with Image.open(png) as imagen:
+            self.assertEqual(imagen.size, (128, 128))
+
     def test_portable_path_relativa(self):
         from lcdtuf.cli import _portable_path
 

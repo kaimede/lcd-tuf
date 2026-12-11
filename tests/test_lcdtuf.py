@@ -265,9 +265,44 @@ class TestPortabilidad(unittest.TestCase):
             daemon._apply_socket_permissions()
             modo = stat.S_IMODE(os.stat(socket_path).st_mode)
             if os.geteuid() == 0:
-                self.assertIn(modo, (0o660, 0o666))
+                # Con el TOML de root no hay usuario que deducir: el socket
+                # se queda solo para root.
+                self.assertEqual(modo, 0o600)
             else:
                 self.assertEqual(modo, 0o660)
+
+    def test_socket_nunca_queda_escribible_para_cualquiera(self):
+        """Regresion: el fallback no puede dejar el socket en 0666."""
+        import os
+        import socket
+        import stat
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_path = Path(tmp) / "control.sock"
+            servidor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            servidor.bind(str(socket_path))
+            servidor.close()
+            config_path = Path(tmp) / "config.toml"
+            # Un usuario que no existe: el chown falla y entra el fallback.
+            config_path.write_text(
+                '[daemon]\ncontrol_user = "usuario-inexistente-12345"\n',
+                encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=socket_path,
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            daemon._apply_socket_permissions()
+            modo = stat.S_IMODE(os.stat(socket_path).st_mode)
+            self.assertEqual(modo & 0o007, 0,
+                             "otros no deben tener acceso al socket")
+            self.assertNotEqual(modo & 0o006, 0o006,
+                                "el socket no puede ser escribible por otros")
 
     def test_init_rellena_lo_que_falta(self):
         import argparse

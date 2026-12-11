@@ -210,22 +210,33 @@ class LcdDaemon:
             return ""
 
     def _apply_socket_permissions(self) -> None:
-        """Deja el socket accesible solo por el usuario configurado."""
+        """Deja el socket accesible solo por el usuario configurado.
+
+        Si no se puede resolver el usuario, el socket se queda en 0600
+        (solo root). Nunca 0666: el daemon corre como root, y un socket
+        escribible por cualquiera permite reconfigurar el panel, pausar el
+        envio o apagar el servicio.
+        """
         user = self._resolve_control_user()
         try:
             if user:
                 import pwd
 
                 entry = pwd.getpwnam(user)
-                os.chown(self.socket_path, entry.pw_uid, -1)
+                # El grupo tambien se ajusta: dejarlo en root abriria el
+                # socket a cualquiera del grupo root.
+                os.chown(self.socket_path, entry.pw_uid, entry.pw_gid)
                 os.chmod(self.socket_path, 0o660)
                 return
         except (KeyError, OSError) as exc:
             self.log(f"No se pudo ajustar el propietario del socket: {exc}")
         try:
-            os.chmod(self.socket_path, 0o666)
+            os.chmod(self.socket_path, 0o600)
         except OSError:
             pass
+        self.log("El socket de control queda solo para root: configura "
+                 "[daemon].control_user para que la GUI pueda conectarse",
+                 "warn")
 
     def _accept_loop(self) -> None:
         while not self._stop.is_set() and self._server is not None:

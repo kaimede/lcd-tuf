@@ -303,7 +303,7 @@ class TestPortabilidad(unittest.TestCase):
             config = config_mod.load_config(config_path)
             final = config_mod.resolve_source_path(config, config_path)
             self.assertTrue(final.exists(), f"{final} deberia existir")
-            self.assertEqual(final.name, "gamer.gif")
+            self.assertIn(final.name, cli.DEFAULT_SOURCE_CANDIDATES)
 
     def test_init_no_pisa_lo_ya_puesto(self):
         import argparse

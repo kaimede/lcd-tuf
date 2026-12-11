@@ -172,7 +172,8 @@ class DisplayEngine:
             # El frame enviado va rotado (para compensar el giro del panel);
             # la vista previa se guarda sin rotar, que es lo que se ve en el
             # LCD.
-            imaging.convert_image(source, out, self.rotate)
+            imaging.convert_image(source, out, self.rotate,
+                                  quality_key=str(source))
             data = out.read_bytes()
             self._write_preview(dashboard.load_base_image(source, 0))
         self._static_packets = prepare_packets(data)
@@ -203,10 +204,12 @@ class DisplayEngine:
                 png = self._tmpdir / f"gifov_{index:04d}.png"
                 imagen.save(png)
                 jpeg = self._tmpdir / f"gifov_{index:04d}.jpg"
-                imaging.convert_image(png, jpeg, self.rotate)
+                imaging.convert_image(png, jpeg, self.rotate,
+                                      quality_key=str(source))
             else:
                 jpeg = self._tmpdir / f"gif_{index:04d}.jpg"
-                imaging.convert_image(path, jpeg, self.rotate)
+                imaging.convert_image(path, jpeg, self.rotate,
+                                      quality_key=str(source))
             datos = jpeg.read_bytes()
             self._frames.append((prepare_packets(datos), delay))
         if self._frames:
@@ -336,7 +339,8 @@ class DisplayEngine:
                 jpeg = self._tmpdir / "card.jpg"
                 # Se envia rotada: el panel lo gira y asi la tarjeta se ve
                 # derecha en el LCD.
-                imaging.convert_image(png, jpeg, self.rotate)
+                imaging.convert_image(png, jpeg, self.rotate,
+                                      quality_key=str(self._source()))
                 result = (prepare_packets(jpeg.read_bytes()), b"")
             elif self.mode == "overlay":
                 # Se compone en orientacion LCD (imagen y barra derechas)
@@ -348,7 +352,8 @@ class DisplayEngine:
                 image.save(png)
                 self._write_preview(png)
                 jpeg = self._tmpdir / "overlay.jpg"
-                imaging.convert_image(png, jpeg, self.rotate)
+                imaging.convert_image(png, jpeg, self.rotate,
+                                      quality_key=str(self._source()))
                 result = (prepare_packets(jpeg.read_bytes()), b"")
             else:
                 return None

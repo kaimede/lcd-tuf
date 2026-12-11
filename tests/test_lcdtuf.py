@@ -1284,3 +1284,70 @@ class TestAckGif(unittest.TestCase):
             motor._record(False, con_ack=False)
             self.assertTrue(motor.last_ack)
             self.assertEqual(motor.frames_sent, 1)
+
+
+class TestCalidadYDelays(unittest.TestCase):
+    def _ruido(self, path):
+        import os
+
+        from PIL import Image
+
+        # Ruido suavizado: no cabe con la calidad por defecto, pero si
+        # con una calidad mas baja (asi hay algo que cachear).
+        imagen = Image.frombytes("RGB", (320, 320), os.urandom(320 * 320 * 3))
+        imagen = imagen.resize((240, 240), Image.LANCZOS)
+        imagen = imagen.resize((320, 320), Image.LANCZOS)
+        imagen.save(path)
+
+    def test_el_cache_de_calidad_se_une_entre_cuadros(self):
+        import lcdtuf.imaging as imaging
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origen = Path(tmp) / "ruido.png"
+            self._ruido(origen)
+            imaging._QUALITY_CACHE.clear()
+            llamadas = []
+            real = imaging.subprocess.run
+
+            def contando(cmd, *args, **kwargs):
+                llamadas.append(cmd)
+                return real(cmd, *args, **kwargs)
+
+            imaging.subprocess.run = contando
+            try:
+                imaging.convert_image(origen, Path(tmp) / "a.jpg", 0,
+                                      quality_key="gif")
+                primera = len(llamadas)
+                llamadas.clear()
+                imaging.convert_image(origen, Path(tmp) / "b.jpg", 0,
+                                      quality_key="gif")
+                segunda = len(llamadas)
+            finally:
+                imaging.subprocess.run = real
+            self.assertGreater(primera, 1,
+                               "esta imagen deberia necesitar bajar calidad")
+            self.assertEqual(segunda, 1,
+                             "con la cache, un solo intento deberia bastar")
+
+    def test_los_pts_ilegibles_no_desalinean_los_delays(self):
+        import lcdtuf.imaging as imaging
+
+        class Resultado:
+            stdout = "0.000000\nN/A\n1.000000\n"
+
+        real = imaging.subprocess.run
+
+        def falso(cmd, *args, **kwargs):
+            if cmd[0] == imaging.FFPROBE:
+                return Resultado()
+            return real(cmd, *args, **kwargs)
+
+        imaging.subprocess.run = falso
+        try:
+            pts = imaging.frame_timestamps(Path("x.gif"))
+            delays = imaging.frame_delays(Path("x.gif"))
+        finally:
+            imaging.subprocess.run = real
+        self.assertEqual(pts, [0.0, None, 1.0])
+        self.assertEqual(len(delays), len(pts))
+        self.assertTrue(all(d is not None for d in delays))

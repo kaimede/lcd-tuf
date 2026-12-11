@@ -60,27 +60,36 @@ _QUALITY_CACHE: dict[str, int] = {}
 _ANNOUNCED: set[int] = set()
 
 
-def _quality_key(output_path: Path, rotate_degrees: int) -> str:
+def _quality_key(input_path: Path, rotate_degrees: int,
+                 quality_key: str | None = None) -> str:
     """Clave del cache de calidad.
 
-    Se usa la ruta de salida (estable por modo) y no la de entrada: en el
-    modo overlay el PNG de entrada se regenera en cada ciclo, asi que su
-    mtime cambiaria y el cache no serviria de nada.
+    La clave es el origen logico del contenido (por ejemplo, el GIF del
+    que salen todos los cuadros), no el fichero de salida: en el modo
+    GIF cada cuadro tiene el suyo, y con la salida como clave la
+    escalera de calidad se recorreria entera para cada cuadro.
     """
-    return f"{output_path}|{rotate_degrees}"
+    if quality_key:
+        return f"{quality_key}|{rotate_degrees}"
+    return f"{input_path}|{rotate_degrees}"
 
 
-def convert_image(input_path: Path, output_path: Path, rotate_degrees: int = 0) -> Path:
+def convert_image(input_path: Path, output_path: Path, rotate_degrees: int = 0,
+                  quality_key: str | None = None) -> Path:
     """Convierte cualquier imagen a JPEG 320x320 compatible.
 
     El LCD solo admite 39 chunks (~39 KB). Las imagenes con mucho detalle
     (fotos, wallpapers) se salen de ese limite con la calidad por defecto,
     asi que se va bajando la calidad hasta que el JPEG quepa.
+
+    `quality_key` identifica el origen logico del contenido: todos los
+    cuadros de un GIF comparten clave, asi que la escalera se recorre una
+    sola vez.
     """
     output_path = Path(output_path)
     if FFMPEG:
         limite = MAX_CHUNKS * PAYLOAD_LEN
-        clave = _quality_key(output_path, rotate_degrees)
+        clave = _quality_key(input_path, rotate_degrees, quality_key)
         cacheada = _QUALITY_CACHE.get(clave)
         escalera = list(QUALITY_LADDER)
         if cacheada and cacheada in escalera:
@@ -135,7 +144,13 @@ def _convert_with_pillow(input_path: Path, output_path: Path,
     raise ImageError("La imagen no cabe en el LCD")
 
 
-def frame_timestamps(input_path: Path) -> list[float]:
+def frame_timestamps(input_path: Path) -> list[float | None]:
+    """Instante de cada cuadro; None si ffprobe no lo da.
+
+    Los pts que no se pueden interpretar se conservan como None: si se
+    saltan, los delays dejan de corresponder a los cuadros y el GIF se
+    reproduce con duraciones equivocadas.
+    """
     if not FFPROBE:
         return []
     result = subprocess.run(
@@ -147,14 +162,14 @@ def frame_timestamps(input_path: Path) -> list[float]:
         capture_output=True,
         text=True,
     )
-    times = []
+    times: list[float | None] = []
     for line in result.stdout.strip().splitlines():
         if not line:
             continue
         try:
             times.append(float(line))
         except ValueError:
-            pass
+            times.append(None)
     return times
 
 
@@ -163,15 +178,20 @@ def frame_delays(input_path: Path) -> list[float]:
     pts = frame_timestamps(input_path)
     if len(pts) <= 1:
         return []
-    delays = []
+    delays: list[float | None] = []
     for i in range(len(pts) - 1):
+        if pts[i] is None or pts[i + 1] is None:
+            delays.append(None)
+            continue
         delay = pts[i + 1] - pts[i]
         if delay <= 0:
             delay = MIN_FRAME_DELAY
         delays.append(max(MIN_FRAME_DELAY, min(delay, MAX_FRAME_DELAY)))
-    avg = sum(delays) / len(delays) if len(delays) > 1 else MIN_FRAME_DELAY
-    delays.append(max(MIN_FRAME_DELAY, min(avg, MAX_FRAME_DELAY)))
-    return delays
+    conocidos = [d for d in delays if d is not None]
+    media = (sum(conocidos) / len(conocidos) if conocidos else MIN_FRAME_DELAY)
+    rellenados = [d if d is not None else media for d in delays]
+    rellenados.append(max(MIN_FRAME_DELAY, min(media, MAX_FRAME_DELAY)))
+    return rellenados
 
 
 def extract_gif_frames(input_path: Path, tmp_dir: Path,
@@ -200,8 +220,13 @@ def extract_gif_frames(input_path: Path, tmp_dir: Path,
         )
         frames = sorted(tmp_dir.glob("frame_*.jpg"))
         delays = frame_delays(input_path)
-        if len(frames) != len(delays):
-            delays = [MAX_FRAME_DELAY] * len(frames)
+        if len(delays) != len(frames):
+            # Los delays no cuadran con los cuadros: se avisa en vez de
+            # dejar el GIF entero a 2 s por cuadro sin decir nada.
+            print(f"El GIF tiene {len(frames)} cuadros y {len(delays)} "
+                  "duraciones: se usan duraciones por defecto")
+            delays = (list(delays) + [MAX_FRAME_DELAY] * len(frames))
+            delays = delays[:len(frames)]
         return list(zip(frames, delays))
 
     from PIL import Image

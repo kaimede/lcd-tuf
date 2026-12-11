@@ -48,6 +48,10 @@ informe `docs/plan-mejoras.md`. Cada `S#` es un criterio comprobable.
 
 **S19 (reglas del repo desactualizadas)** - "`AGENTS.md` esta desactualizado: dice '27 tests' (hay 42)".
 
+**S20 (clientes concurrentes sin tope)** - El socket de control acepta una conexion por hilo y sin limite: con el socket degradado (S3) cualquier proceso local puede agotar los hilos del daemon. El numero de clientes concurrentes tiene que estar acotado.
+
+**S21 (parada ordenada del motor)** - Al parar, el daemon borra el directorio temporal del motor mientras el hilo del motor puede seguir escribiendo en el. Hay que senalizar el stop, esperar al hilo y solo entonces limpiar.
+
 ## Tasks
 
 Una linea por commit. `F1`-`F4` son las fases del plan; `T#` el commit.
@@ -76,7 +80,8 @@ edicion acotada). Ningun commit sale de la rama de trabajo sin pasar `R1`.
 | T18 | S1 | inline | `Move the daemon code out of the user home directory` |
 | T19 | S13 | inline | `Harden the systemd unit` |
 | T20 | S16 | inline | `Reject oversized control socket requests` |
-| T21 | S7 | inline | `Limit the concurrent clients of the control socket` |
+| T21 | S20 | inline | `Limit the concurrent clients of the control socket` |
+| T42 | S7 | inline | `Refuse to start when another daemon owns the socket` |
 | T22 | S5 | inline | `Cache the local preview in the GUI` |
 | T23 | S5 | worker | `Prepare content without blocking the send loop` |
 | T24 | S11 | inline | `Count only successful cycles` |
@@ -87,7 +92,7 @@ edicion acotada). Ningun commit sale de la rama de trabajo sin pasar `R1`.
 | T29 | S10 | inline | `Store a relative path when the GUI picks an image` |
 | T30 | S17 | inline | `Expose the temperature unit and clock format in the GUI` |
 | T31 | S14 | worker | `Poll the daemon status off the GTK main loop` |
-| T32 | S15 | inline | `Stop the engine thread before cleaning its temporary files` |
+| T32 | S21 | inline | `Stop the engine thread before cleaning its temporary files` |
 | T33 | S15 | inline | `Bound every ffmpeg and ffprobe call with a timeout` |
 | T34 | S14 | inline | `Use a private temporary directory for the GUI preview` |
 | T35 | S7 | inline | `Refresh the control socket path and the daemon status in the GUI` |
@@ -100,6 +105,9 @@ edicion acotada). Ningun commit sale de la rama de trabajo sin pasar `R1`.
 Fases: F1 = T1-T12 (bugs visibles), F2 = T13-T21 (seguridad), F3 = T22-T36
 (rendimiento y robustez), F4 = T37-T40 (red de seguridad). T7 y T8 no llevan
 test porque no cambian comportamiento observable.
+
+T42 se anadio a F2: el secuestro de instancia del socket es un hallazgo de
+seguridad de la misma familia que S6, y se cierra en el mismo commit.
 
 ## Log
 
@@ -126,3 +134,13 @@ test porque no cambian comportamiento observable.
 - La rama parte de `feat/gif-gamer` (6cd885b), **no de `main`**: `main` esta 8 commits atras y el informe se hizo sobre el estado de `feat/gif-gamer`. Publicar esta rama implica publicar tambien esos 8 commits.
 - El commit es solo documentacion (875 lineas anadidas: 753 del informe que estaba sin versionar y 122 de este documento). No hay codigo ni tests en el.
 - `AGENTS.md.bak.1796747145` sigue sin versionar a proposito: su limpieza es T40 (fase F4).
+
+**L7** (Fase 2 en curso, rama `chore/plan-mejoras`):
+- `f2e9dbb` T13 (S3): el socket nunca cae a 0666; el fallback es 0600 con aviso en el journal, y el grupo del socket es el del usuario de control.
+- `624c044` T15 + T42 (S6, S7): el socket nace con umask 0177 (0600), un segundo daemon se niega a arrancar si el socket responde, y al parar solo se borra el socket que este proceso enlazo (comparando inodo).
+- `195f5ef` T14 (S8): credenciales de par con `SO_PEERCRED`; solo root o el usuario de control.
+- `6949556` T16 (S4): lista blanca de secciones y claves para lo que llega por el socket, y el escritor TOML sin tomlkit escapa claves y valores (una clave con salto de linea ya no inyecta tablas).
+- `3cab291` T17 (S2): la vista previa se resuelve dentro del `runtime_dir`; fuera de ahi, se usa la de por defecto.
+- `e698884` T20 + T21 (S16, S20): el limite de 1 MB se comprueba antes de anexar, una peticion con datos de mas se rechaza, el cliente topa la respuesta y hay un tope de clientes concurrentes.
+- `64a7bb1` (S2 ampliado): el `runtime_dir` solo se acepta bajo `/run` cuando el daemon corre como root, el socket de control vive dentro del runtime_dir, y esas tres rutas ya no se pueden cambiar desde el socket (`daemon.runtime_dir`, `daemon.socket_path`, `daemon.preview_path` son de despliegue).
+- T18 y T19 (codigo fuera del home y unidad endurecida) se estan implementando en un worker con superficie acotada: `scripts/install.sh`, `systemd/lcd-tuf.service`, `tests/test_lcdtuf.py`.

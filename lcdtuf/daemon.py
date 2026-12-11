@@ -292,10 +292,55 @@ class LcdDaemon:
             threading.Thread(target=self._handle_client, args=(conn,),
                              daemon=True).start()
 
+    def _control_uid(self) -> int | None:
+        """UID del usuario de control, o None si no se puede resolver."""
+        user = self._resolve_control_user()
+        if not user:
+            return None
+        try:
+            import pwd
+
+            return pwd.getpwnam(user).pw_uid
+        except (ImportError, KeyError):
+            return None
+
+    def _peer_allowed(self, uid: int) -> bool:
+        """True si el proceso del otro lado puede hablar con el daemon.
+
+        root siempre puede (es quien ejecuta el servicio). El resto solo
+        si su UID coincide con el del usuario de control.
+        """
+        if uid == 0:
+            return True
+        control = self._control_uid()
+        return control is not None and uid == control
+
+    @staticmethod
+    def _peer_uid(conn: socket.socket) -> int | None:
+        """UID del proceso conectado, o None si no se puede averiguar."""
+        if not hasattr(socket, "SO_PEERCRED"):
+            return None
+        try:
+            import struct
+
+            datos = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                    struct.calcsize("3i"))
+            _pid, uid, _gid = struct.unpack("3i", datos)
+            return uid
+        except (OSError, ValueError):
+            return None
+
     def _handle_client(self, conn: socket.socket) -> None:
         with conn:
             conn.settimeout(10.0)
             try:
+                uid = self._peer_uid(conn)
+                if uid is not None and not self._peer_allowed(uid):
+                    self.log(f"Usuario no autorizado en el socket: uid={uid}",
+                             "warn")
+                    self._reply(conn, {"ok": False,
+                                       "error": "Usuario no autorizado"})
+                    return
                 data = b""
                 while b"\n" not in data:
                     chunk = conn.recv(65536)

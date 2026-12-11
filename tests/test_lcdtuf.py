@@ -383,6 +383,65 @@ class TestPortabilidad(unittest.TestCase):
             finally:
                 otro.close()
 
+    def test_solo_el_usuario_de_control_puede_hablar(self):
+        import os
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text('[daemon]\ncontrol_user = ""\n',
+                                   encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            uid = os.geteuid()
+            otro = 1 if uid == 0 else uid + 1
+            # root siempre puede; el usuario de control tambien.
+            self.assertTrue(daemon._peer_allowed(0))
+            self.assertTrue(daemon._peer_allowed(uid))
+            self.assertFalse(daemon._peer_allowed(otro))
+
+    def test_el_socket_responde_al_usuario_autorizado(self):
+        import getpass
+        import json
+        import socket
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_path = Path(tmp) / "control.sock"
+            config = config_mod.default_config()
+            config["daemon"]["control_user"] = getpass.getuser()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=socket_path,
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            daemon._start_control_server()
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cliente:
+                    cliente.settimeout(5.0)
+                    cliente.connect(str(socket_path))
+                    cliente.sendall(b'{"cmd": "ping"}\n')
+                    datos = b""
+                    while b"\n" not in datos:
+                        trozo = cliente.recv(4096)
+                        if not trozo:
+                            break
+                        datos += trozo
+                respuesta = json.loads(datos.decode("utf-8").splitlines()[0])
+                self.assertTrue(respuesta.get("ok"))
+            finally:
+                daemon.stop()
+
     def test_init_rellena_lo_que_falta(self):
         import argparse
 

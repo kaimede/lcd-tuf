@@ -1,6 +1,28 @@
 #!/usr/bin/env bash
 # Desinstala el servicio systemd y el acceso desde el menu.
+#
+#   sudo ./scripts/uninstall.sh [--udev]
+#
+# --udev  Tambien borra la regla udev que instala install.sh --udev.
 set -euo pipefail
+
+UNIT=/etc/systemd/system/lcd-tuf.service
+UDEV_RULE=/etc/udev/rules.d/70-lcd-tuf.rules
+REMOVE_UDEV=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --udev) REMOVE_UDEV=1 ;;
+        -h|--help)
+            sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "Opcion desconocida: $arg (usa --help)" >&2
+            exit 2
+            ;;
+    esac
+done
 
 if [[ $EUID -ne 0 ]]; then
     echo "Este script necesita root: sudo $0" >&2
@@ -11,13 +33,26 @@ RUN_USER="${SUDO_USER:-}"
 if [[ -z "$RUN_USER" && -n "${PKEXEC_UID:-}" ]]; then
     RUN_USER="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"
 fi
+if [[ -z "$RUN_USER" ]]; then
+    RUN_USER="$(logname 2>/dev/null || true)"
+fi
 TARGET_HOME="$HOME"
 if [[ -n "$RUN_USER" ]]; then
     TARGET_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
 fi
 
 systemctl disable --now lcd-tuf.service || true
-rm -f /etc/systemd/system/lcd-tuf.service
+rm -f "$UNIT"
 systemctl daemon-reload
 rm -f "$TARGET_HOME/.local/share/applications/lcd-tuf.desktop"
+rm -f "$TARGET_HOME/.local/bin/lcd-tuf"
+
+if [[ $REMOVE_UDEV -eq 1 && -f "$UDEV_RULE" ]]; then
+    rm -f "$UDEV_RULE"
+    udevadm control --reload-rules || true
+    udevadm trigger || true
+    echo "Regla udev eliminada."
+fi
+
 echo "Servicio desinstalado."
+echo "El repositorio y config.toml se quedan: no se borra nada del proyecto."

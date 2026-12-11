@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import signal
@@ -18,6 +19,9 @@ from .engine import DisplayEngine
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = PACKAGE_ROOT / "config.toml"
+
+# Fuentes que se buscan cuando la configuracion no apunta a ninguna imagen.
+DEFAULT_SOURCE_CANDIDATES = ("gamer.gif", "cyber-punk.gif", "screen.jpg")
 
 
 def find_config(explicit: str | None = None) -> Path:
@@ -170,6 +174,118 @@ def cmd_stop(args) -> int:
     return 0 if response.get("ok") else 1
 
 
+
+def _portable_path(path: Path, base: Path) -> str:
+    """Ruta relativa al directorio de la configuracion si se puede.
+
+    Asi el TOML sigue siendo valido si el repositorio se mueve de sitio.
+    """
+    try:
+        relative = os.path.relpath(path, base)
+    except ValueError:
+        return str(path)
+    if relative.startswith(".."):
+        return str(path)
+    return relative if relative.startswith(".") else f"./{relative}"
+
+
+
+def _diff_keys(old: dict, new: dict, prefix: str = "") -> list[str]:
+    """Claves cuyo valor ha cambiado, con su ruta (tabla.clave)."""
+    changes: list[str] = []
+    for key in sorted(set(old) | set(new)):
+        before = old.get(key)
+        after = new.get(key)
+        if isinstance(before, dict) and isinstance(after, dict):
+            changes.extend(_diff_keys(before, after, f"{prefix}{key}."))
+        elif before != after:
+            changes.append(f"{prefix}{key}")
+    return changes
+
+
+
+def cmd_init(args) -> int:
+    """Prepara la configuracion para la maquina en la que se instala.
+
+    No pisa lo que el usuario haya configurado a mano: solo rellena lo que
+    falta, el usuario del socket de control y el fichero que se envia.
+    """
+    config_path = find_config(args.config)
+    config = config_mod.load_config(config_path)
+    original = copy.deepcopy(config)
+
+    # El usuario solo se escribe si se pide a mano: si se deja vacio, el
+    # daemon lo deduce del propietario de este fichero y el TOML sigue
+    # siendo portable entre maquinas.
+    user = str(args.user or "").strip()
+    if user and not str(config["daemon"].get("control_user") or "").strip():
+        config["daemon"]["control_user"] = user
+
+    base = config_mod.resolve_basedir(config, config_path).resolve()
+    source = None
+    if args.source:
+        source = Path(args.source).expanduser().resolve()
+    else:
+        current = config_mod.resolve_source_path(config, config_path)
+        if current.exists():
+            source = current
+        else:
+            for name in DEFAULT_SOURCE_CANDIDATES:
+                candidate = base / name
+                if candidate.exists():
+                    source = candidate
+                    break
+    if source is not None:
+        config["source"]["path"] = _portable_path(source, base)
+        mode = config["display"]["mode"]
+        suffix = source.suffix.lower()
+        if suffix == ".gif" and mode == "image":
+            config["display"]["mode"] = "gif"
+        elif suffix != ".gif" and mode == "gif":
+            config["display"]["mode"] = "image"
+
+    changes = _diff_keys(original, config)
+    if changes:
+        try:
+            config_mod.save_config(config_path, config)
+        except OSError as exc:
+            print(f"No se pudo guardar {config_path}: {exc}", file=sys.stderr)
+            return 1
+        print(f"Configuracion actualizada: {config_path}")
+        for key in changes:
+            print(f"  {key}")
+    else:
+        print(f"Configuracion ya correcta: {config_path}")
+
+    final = config_mod.resolve_source_path(config, config_path)
+    usuario = config["daemon"]["control_user"] or f"el propietario de {config_path}"
+    print(f"Imagen:      {final} "
+          f"({'existe' if final.exists() else 'NO EXISTE'})")
+    print(f"Usuario:     {usuario}")
+    return 0 if final.exists() else 1
+
+
+
+def _check_gui_stack() -> str:
+    """Estado de GTK4 + libadwaita (solo informativo: la GUI es opcional)."""
+    try:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gtk
+
+        gtk = f"{Gtk.get_major_version()}.{Gtk.get_minor_version()}"
+        adw = (Adw.get_major_version(), Adw.get_minor_version())
+        adw_text = f"{adw[0]}.{adw[1]}"
+        if adw < (1, 4):
+            return (f"GTK {gtk}, libadwaita {adw_text} "
+                    "(hace falta libadwaita 1.4+ para la GUI)")
+        return f"GTK {gtk}, libadwaita {adw_text}"
+    except (ImportError, ValueError) as exc:
+        return f"NO DISPONIBLE ({exc})"
+
+
 def cmd_doctor(args) -> int:
     from . import imaging
     from .protocol import find_devices
@@ -191,6 +307,10 @@ def cmd_doctor(args) -> int:
         ok = False
 
     print(f"ffmpeg:      {imaging.FFMPEG or 'FALTA (se usara Pillow)'}")
+
+    # La GUI es opcional: el daemon y la CLI funcionan sin ella, asi que
+    # aqui solo se informa del estado del stack GTK4 + libadwaita.
+    print(f"GUI (GTK4):  {_check_gui_stack()}")
 
     pid = int(config["device"]["product_id"])
     init_node, bulk_node = find_devices(pid)
@@ -289,6 +409,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="Comprueba el entorno y el dispositivo")
     doctor.set_defaults(func=cmd_doctor)
+
+    init = sub.add_parser(
+        "init",
+        help="Prepara la configuracion para esta maquina",
+    )
+    init.add_argument("--user", help="Usuario que puede hablar con el socket")
+    init.add_argument("--source", help="Imagen o GIF que se envia al panel")
+    init.set_defaults(func=cmd_init)
 
     return parser
 

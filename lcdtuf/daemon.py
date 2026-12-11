@@ -184,9 +184,34 @@ class LcdDaemon:
         thread.start()
         self._threads.append(thread)
 
+    def _resolve_control_user(self) -> str:
+        """Usuario que puede hablar con el socket de control.
+
+        Si [daemon].control_user esta vacio se deduce del propietario del
+        fichero de configuracion: asi el servicio funciona en cualquier
+        maquina sin editar el TOML a mano. Si tampoco hay un usuario util
+        (por ejemplo, el repositorio es de root) se devuelve "" y el socket
+        queda accesible para cualquiera.
+        """
+        configured = str((self.config.get("daemon", {}) or {}).get(
+            "control_user") or "").strip()
+        if configured:
+            return configured
+        if not self.config_path:
+            return ""
+        try:
+            import pwd
+
+            uid = Path(self.config_path).stat().st_uid
+            if uid == 0:
+                return ""
+            return pwd.getpwuid(uid).pw_name
+        except (ImportError, KeyError, OSError):
+            return ""
+
     def _apply_socket_permissions(self) -> None:
         """Deja el socket accesible solo por el usuario configurado."""
-        user = (self.config.get("daemon", {}) or {}).get("control_user") or ""
+        user = self._resolve_control_user()
         try:
             if user:
                 import pwd
@@ -292,6 +317,7 @@ class LcdDaemon:
                              "warn")
             self.config = merged
             self._apply_log_settings()
+            self._apply_socket_permissions()
             self.engine.set_config(merged)
             return {"ok": True, "status": self.status()}
 
@@ -308,6 +334,7 @@ class LcdDaemon:
                 return {"ok": False, "error": "; ".join(problems)}
             self.config = fresh
             self._apply_log_settings()
+            self._apply_socket_permissions()
             self.engine.set_config(fresh)
             return {"ok": True, "status": self.status()}
 

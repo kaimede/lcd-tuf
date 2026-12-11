@@ -5,7 +5,7 @@ After=multi-user.target
 [Service]
 Type=simple
 WorkingDirectory=__REPO__
-ExecStart=/usr/bin/python3 -m lcdtuf --config __REPO__/config.toml daemon
+ExecStart=__PYTHON__ -m lcdtuf --config __REPO__/config.toml daemon
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONPATH=__REPO__
 Restart=always

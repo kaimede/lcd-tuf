@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Icono de lcd-tuf: la pantalla del refrigerador con el panel de temperaturas.
+  Pixel art 8-bit, en la misma estetica que los GIF del panel.
+  Proyecto independiente, sin marcas de ASUS.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="pantalla" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#12263f"/>
+      <stop offset="1" stop-color="#07101d"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Carcasa -->
+  <rect x="4" y="4" width="120" height="120" rx="18" fill="#1b2430" stroke="#3a4658" stroke-width="2"/>
+  <!-- Pantalla -->
+  <rect x="16" y="20" width="96" height="76" rx="4" fill="url(#pantalla)"/>
+
+  <g shape-rendering="crispEdges">
+    <!-- Cabecera -->
+    <rect x="24" y="28" width="40" height="4" fill="#1e4a7a"/>
+    <rect x="24" y="28" width="8" height="4" fill="#2ee6d6"/>
+    <!-- Barras del dashboard -->
+    <rect x="24" y="68" width="16" height="24" fill="#1e9c93"/>
+    <rect x="48" y="52" width="16" height="40" fill="#2ee6d6"/>
+    <rect x="72" y="36" width="16" height="56" fill="#2ee6d6"/>
+    <!-- Temperatura alta -->
+    <rect x="96" y="28" width="8" height="8" fill="#ffb020"/>
+    <rect x="96" y="40" width="8" height="8" fill="#c2700f"/>
+    <!-- Linea base -->
+    <rect x="24" y="92" width="80" height="4" fill="#2b3a4f"/>
+  </g>
+
+  <!-- Pie -->
+  <rect x="32" y="102" width="64" height="10" rx="3" fill="#232f3d"/>
+  <rect x="44" y="112" width="40" height="6" rx="3" fill="#161d26"/>
+</svg>

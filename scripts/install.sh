@@ -189,6 +189,28 @@ sed -e "s|__REPO__|$REPO|g" -e "s|__BIN__|$BIN_DIR|g" \
 chmod 755 "$DESKTOP"
 
 # ----------------------------------------------------------------------
+# Icono
+# ----------------------------------------------------------------------
+# Se instala en el tema de iconos del sistema (raiz) y en el del usuario,
+# para que el lanzador lo encuentre en cualquier sesion.
+install_icon() {
+    local destino="$1"
+    mkdir -p "$destino/hicolor/scalable/apps" "$destino/hicolor/128x128/apps"
+    install -m 644 "$REPO/assets/lcd-tuf.svg" "$destino/hicolor/scalable/apps/lcd-tuf.svg"
+    install -m 644 "$REPO/assets/lcd-tuf.png" "$destino/hicolor/128x128/apps/lcd-tuf.png"
+}
+install_icon /usr/share/icons
+install_icon "$TARGET_HOME/.local/share/icons"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    gtk-update-icon-cache -f -t "$TARGET_HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$TARGET_HOME/.local/share/applications" >/dev/null 2>&1 || true
+fi
+echo "Icono instalado (lcd-tuf)"
+
+# ----------------------------------------------------------------------
 # Regla udev (opcional)
 # ----------------------------------------------------------------------
 if [[ $INSTALL_UDEV -eq 1 ]]; then

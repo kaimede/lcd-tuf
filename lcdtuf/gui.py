@@ -32,6 +32,7 @@ from . import dashboard, imaging  # noqa: E402
 from .client import ControlClient, DaemonUnavailable  # noqa: E402
 
 APP_ID = "dev.luis.lcdtuf"
+APP_ICON = "lcd-tuf"
 SERVICE_NAME = "lcd-tuf.service"
 
 MODE_LABELS = ["Imagen fija", "GIF animado", "Temperaturas", "Imagen + temperaturas"]
@@ -63,6 +64,8 @@ class LcdWindow(Adw.ApplicationWindow):
 
         self.set_title("LCD TUF")
         self.set_default_size(460, 860)
+        # Icono propio (assets/lcd-tuf.svg, instalado en el tema de iconos).
+        self.set_icon_name(APP_ICON)
 
         self._build_ui()
         self._load_config_into_widgets()
@@ -609,6 +612,7 @@ class LcdApplication(Adw.Application):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.config_path = Path(config_path)
+        self.set_icon_name(APP_ICON)
 
     def do_activate(self) -> None:
         window = LcdWindow(self, self.config_path)

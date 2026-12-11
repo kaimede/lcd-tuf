@@ -40,6 +40,12 @@ SERVICE_NAME = "lcd-tuf.service"
 
 MODE_LABELS = ["Imagen fija", "GIF animado", "Temperaturas", "Imagen + temperaturas"]
 MODE_VALUES = ["image", "gif", "temps", "overlay"]
+
+# Formato del reloj y unidad de temperatura de la tarjeta.
+TIME_FORMAT_VALUES = ["24h", "12h"]
+TIME_FORMAT_LABELS = ["24 horas", "12 horas"]
+UNIT_VALUES = ["celsius", "fahrenheit"]
+UNIT_LABELS = ["Celsius", "Fahrenheit"]
 ROTATION_LABELS = ["0\u00b0", "90\u00b0", "180\u00b0", "270\u00b0"]
 ROTATION_VALUES = [0, 90, 180, 270]
 
@@ -207,6 +213,20 @@ class LcdWindow(Adw.ApplicationWindow):
         self.rotate_row.connect("notify::selected", self._on_widget_changed)
         content_group.add(self.rotate_row)
 
+        # Como el reloj y las unidades: solo se podian cambiar a mano en el
+        # TOML.
+        self.clock_row = Adw.ComboRow(
+            title="Formato del reloj",
+            model=Gtk.StringList.new(TIME_FORMAT_LABELS))
+        self.clock_row.connect("notify::selected", self._on_widget_changed)
+        content_group.add(self.clock_row)
+
+        self.unit_row = Adw.ComboRow(
+            title="Temperaturas",
+            model=Gtk.StringList.new(UNIT_LABELS))
+        self.unit_row.connect("notify::selected", self._on_widget_changed)
+        content_group.add(self.unit_row)
+
         self.interval_row = Adw.ActionRow(
             title="Intervalo de re-envio",
             subtitle="Segundos entre envios de la imagen fija",
@@ -305,6 +325,15 @@ class LcdWindow(Adw.ApplicationWindow):
             bool(self.config["display"].get("overlay_temps")))
         self.brightness_scale.set_value(
             float(self.config["display"].get("brightness", 100)))
+        clock = str(self.config.get("dashboard", {}).get("time_format", "24h"))
+        if clock not in TIME_FORMAT_VALUES:
+            clock = "24h"
+        self.clock_row.set_selected(TIME_FORMAT_VALUES.index(clock))
+        unit = str(self.config.get("dashboard", {}).get(
+            "temperature_unit", "celsius"))
+        if unit not in UNIT_VALUES:
+            unit = "celsius"
+        self.unit_row.set_selected(UNIT_VALUES.index(unit))
         self._update_mode_visibility()
 
     def _on_widget_changed(self, *args) -> None:
@@ -326,6 +355,13 @@ class LcdWindow(Adw.ApplicationWindow):
         payload["display"]["brightness"] = int(self.brightness_scale.get_value())
         payload["source"]["rotate_degrees"] = ROTATION_VALUES[
             self.rotate_row.get_selected()
+        ]
+        payload.setdefault("dashboard", {})
+        payload["dashboard"]["time_format"] = TIME_FORMAT_VALUES[
+            self.clock_row.get_selected()
+        ]
+        payload["dashboard"]["temperature_unit"] = UNIT_VALUES[
+            self.unit_row.get_selected()
         ]
         # La ruta se deja tal cual: solo cambia si el usuario elige otra
         # imagen en el selector (esa si es absoluta).
@@ -365,8 +401,13 @@ class LcdWindow(Adw.ApplicationWindow):
             if gfile is not None:
                 path = gfile.get_path()
                 if path:
-                    self.config["source"]["path"] = path
-                    self.image_row.set_subtitle(path)
+                    # La ruta se guarda relativa al directorio del TOML si
+                    # se puede: asi el repositorio se puede mover sin
+                    # romper la configuracion.
+                    base = Path(self.config_path).parent
+                    portable = config_mod.portable_path(path, base)
+                    self.config["source"]["path"] = portable
+                    self.image_row.set_subtitle(portable)
                     # Si el fichero es un GIF se cambia el modo solo: si no,
                     # el daemon lo trataria como una imagen fija.
                     es_gif = path.lower().endswith(".gif")

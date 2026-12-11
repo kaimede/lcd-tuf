@@ -75,6 +75,20 @@ KNOWN_SECTIONS: dict[str, tuple[str, ...]] = {
 }
 
 
+def portable_path(path: Path | str, base: Path | str) -> str:
+    """Ruta relativa al directorio de la configuracion si se puede.
+
+    Asi el TOML sigue siendo valido si el repositorio se mueve de sitio.
+    """
+    try:
+        relative = os.path.relpath(str(path), str(base))
+    except ValueError:
+        return str(path)
+    if relative.startswith(".."):
+        return str(path)
+    return relative if relative.startswith(".") else f"./{relative}"
+
+
 def diff_config(old: dict, new: dict) -> dict:
     """Subconjunto de `new` con las claves cuyo valor ha cambiado.
 

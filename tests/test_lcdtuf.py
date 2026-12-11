@@ -1491,6 +1491,121 @@ class TestClienteNoBloqueante(unittest.TestCase):
         self.assertEqual(recibidas, [None])
 
 
+class TestRutaPortableYDashboard(unittest.TestCase):
+    """La GUI guarda rutas portables y expone el reloj y las unidades."""
+
+    def setUp(self):
+        try:
+            from lcdtuf import gui
+        except Exception as exc:  # pragma: no cover - depende del entorno
+            self.skipTest(f"gi no disponible: {exc}")
+        self.gui = gui
+
+    def test_una_ruta_dentro_del_toml_se_guarda_relativa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self.assertEqual(
+                config_mod.portable_path(base / "gamer.gif", base),
+                "./gamer.gif")
+            # Una ruta de fuera no se puede relativa: se deja absoluta.
+            self.assertTrue(
+                config_mod.portable_path("/otro/gamer.gif", base)
+                .startswith("/otro/"))
+
+    def test_el_selector_guarda_una_ruta_portable(self):
+        class Fichero:
+            def __init__(self, path):
+                self._path = path
+
+            def get_path(self):
+                return self._path
+
+        class Dialogo:
+            def __init__(self, path):
+                self._fichero = Fichero(path)
+
+            def get_file(self):
+                return self._fichero
+
+            def destroy(self):
+                pass
+
+        class Fila:
+            def __init__(self, selected=0):
+                self._selected = selected
+
+            def get_selected(self):
+                return self._selected
+
+            def set_selected(self, value):
+                self._selected = value
+
+            def set_subtitle(self, value):
+                self.subtitle = value
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text('[source]\npath = "./gamer.gif"\n',
+                                   encoding="utf-8")
+            config = config_mod.load_config(config_path)
+
+            class Ventana:
+                pass
+
+            ventana = Ventana()
+            ventana.config = config
+            ventana.config_path = config_path
+            ventana.image_row = Fila()
+            ventana.mode_row = Fila(0)
+            ventana.rotate_row = Fila(0)
+            ventana.interval_spin = type("Spin", (), {
+                "get_value": lambda self: 2.0})()
+            ventana.overlay_switch = type("Switch", (), {
+                "get_active": lambda self: False})()
+            ventana.brightness_scale = type("Scale", (), {
+                "get_value": lambda self: 100.0})()
+            ventana._update_mode_visibility = lambda: None
+            ventana._render_local_preview = lambda: None
+
+            from gi.repository import Gtk
+
+            self.gui.LcdWindow._on_file_chosen(
+                ventana, Dialogo(str(Path(tmp) / "nuevo.gif")),
+                Gtk.ResponseType.ACCEPT)
+            self.assertEqual(config["source"]["path"], "./nuevo.gif")
+
+    def test_el_payload_lleva_el_reloj_y_las_unidades(self):
+        class Fila:
+            def __init__(self, selected=0):
+                self._selected = selected
+
+            def get_selected(self):
+                return self._selected
+
+            def set_selected(self, value):
+                self._selected = value
+
+        class Ventana:
+            pass
+
+        ventana = Ventana()
+        ventana.config = config_mod.default_config()
+        ventana.mode_row = Fila(0)
+        ventana.rotate_row = Fila(0)
+        ventana.interval_spin = type("Spin", (), {
+            "get_value": lambda self: 2.0})()
+        ventana.overlay_switch = type("Switch", (), {
+            "get_active": lambda self: False})()
+        ventana.brightness_scale = type("Scale", (), {
+            "get_value": lambda self: 100.0})()
+        ventana.clock_row = Fila(1)
+        ventana.unit_row = Fila(1)
+
+        payload = self.gui.LcdWindow._build_payload(ventana)
+        self.assertEqual(payload["dashboard"]["time_format"], "12h")
+        self.assertEqual(payload["dashboard"]["temperature_unit"], "fahrenheit")
+
+
 class TestGuiSinBloqueo(unittest.TestCase):
     """La GUI no bloquea el hilo de GTK (S14, D6, D7)."""
 

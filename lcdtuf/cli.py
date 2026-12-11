@@ -182,13 +182,7 @@ def _portable_path(path: Path, base: Path) -> str:
 
     Asi el TOML sigue siendo valido si el repositorio se mueve de sitio.
     """
-    try:
-        relative = os.path.relpath(path, base)
-    except ValueError:
-        return str(path)
-    if relative.startswith(".."):
-        return str(path)
-    return relative if relative.startswith(".") else f"./{relative}"
+    return config_mod.portable_path(path, base)
 
 
 

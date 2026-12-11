@@ -22,6 +22,12 @@ FFPROBE = shutil.which("ffprobe")
 MIN_FRAME_DELAY = 0.05
 MAX_FRAME_DELAY = 2.0
 
+# Tope de las llamadas a ffmpeg: un proceso colgado bloquearia el motor
+# con el lock tomado y la pantalla se apagaria sin dejar rastro.
+FFMPEG_TIMEOUT = 30
+FFPROBE_TIMEOUT = 30
+GIF_TIMEOUT = 120
+
 # ffmpeg verificado en esta unidad (docs/protocol.md).
 # Solo se vary -q:v: el resto (mjpeg, yuvj420p, huffman default) es lo que
 # hace que el firmware acepte el JPEG.
@@ -108,7 +114,13 @@ def convert_image(input_path: Path, output_path: Path, rotate_degrees: int = 0,
                 "-q:v", str(calidad),
                 str(output_path),
             ]
-            result = subprocess.run(cmd, capture_output=True)
+            try:
+                result = subprocess.run(cmd, capture_output=True,
+                                        timeout=FFMPEG_TIMEOUT)
+            except subprocess.TimeoutExpired as exc:
+                raise ImageError(
+                    f"ffmpeg no termino en {FFMPEG_TIMEOUT} s: "
+                    f"{input_path.name}") from exc
             if result.returncode != 0:
                 stderr = result.stderr.decode("utf-8", "replace").strip()
                 raise ImageError(f"ffmpeg fallo ({result.returncode}): {stderr[-500:]}")
@@ -161,6 +173,7 @@ def frame_timestamps(input_path: Path) -> list[float | None]:
         ],
         capture_output=True,
         text=True,
+        timeout=FFPROBE_TIMEOUT,
     )
     times: list[float | None] = []
     for line in result.stdout.strip().splitlines():
@@ -208,16 +221,30 @@ def extract_gif_frames(input_path: Path, tmp_dir: Path,
         except OSError:
             pass
     if FFMPEG:
-        subprocess.run(
-            [
-                FFMPEG, "-y", "-i", str(input_path),
-                "-vf", _rotate_filter(rotate_degrees),
-                *JPEG_ARGS,
-                str(tmp_dir / "frame_%04d.jpg"),
-            ],
-            check=True,
-            capture_output=True,
-        )
+        # El directorio de salida puede no existir: ffmpeg falla entonces
+        # con un error que no explica nada.
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.run(
+                [
+                    FFMPEG, "-y", "-i", str(input_path),
+                    "-vf", _rotate_filter(rotate_degrees),
+                    *JPEG_ARGS,
+                    str(tmp_dir / "frame_%04d.jpg"),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=GIF_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ImageError(
+                f"ffmpeg no termino de extraer el GIF en {GIF_TIMEOUT} s"
+            ) from exc
+        except subprocess.CalledProcessError as exc:
+            cola = (exc.stderr or b"").decode("utf-8", "replace").strip()
+            raise ImageError(
+                f"ffmpeg fallo al extraer el GIF: {cola[-500:]}"
+            ) from exc
         frames = sorted(tmp_dir.glob("frame_*.jpg"))
         delays = frame_delays(input_path)
         if len(delays) != len(frames):

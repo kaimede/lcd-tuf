@@ -158,6 +158,11 @@ class LcdDaemon:
                 self._server.close()
             except OSError:
                 pass
+        # El motor se para antes de borrar su directorio temporal: si no,
+        # puede estar escribiendo en el mientras lo borras.
+        for hilo in self._threads:
+            if hilo.name == "engine" and hilo.is_alive():
+                hilo.join(timeout=5.0)
         self.engine.close()
         try:
             # Solo se borra el socket que enlazamos nosotros: si otro
@@ -518,7 +523,7 @@ class LcdDaemon:
                                 "error": (f"daemon.{clave} es de despliegue y "
                                           "no se puede cambiar desde el socket")}
             merged = config_mod._deep_merge(self.config, payload)
-            problems = config_mod.validate_config(merged)
+            problems = config_mod.validate_config(merged, self.config_path)
             if problems:
                 return {"ok": False, "error": "; ".join(problems)}
             # El TOML se escribe ANTES de actualizar la config en memoria:
@@ -549,7 +554,7 @@ class LcdDaemon:
                 fresh = config_mod.load_config(self.config_path)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
-            problems = config_mod.validate_config(fresh)
+            problems = config_mod.validate_config(fresh, self.config_path)
             if problems:
                 return {"ok": False, "error": "; ".join(problems)}
             self.config = fresh

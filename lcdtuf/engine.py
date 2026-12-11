@@ -9,7 +9,6 @@ interfaz grafica y se puede usar de forma sincrona (un envio) o continua.
 
 from __future__ import annotations
 
-import shutil
 import tempfile
 import threading
 import time
@@ -139,28 +138,40 @@ class DisplayEngine:
     # Preparacion del contenido
     # ------------------------------------------------------------------
     def prepare(self) -> None:
-        """Construye los paquetes segun el modo configurado."""
+        """Construye los paquetes segun el modo configurado.
+
+        La conversion se hace FUERA del lock: con un GIF son decenas de
+        cuadros, y con el lock tomado el bucle de envio no puede
+        escribir nada y la pantalla se queda a oscuras. Al final el
+        contenido se cambia de golpe, asi que el envio nunca ve un
+        estado a medias.
+        """
         with self._lock:
-            self._static_packets = None
-            self._frames = []
-            self._base_image = None
             self._live_cache = None
-            try:
-                if self.mode == "gif":
-                    self._prepare_gif()
-                elif self.mode == "image":
-                    self._prepare_image()
-                elif self.mode == "overlay":
-                    self._prepare_overlay_base()
-                self.content_error = None
-            except Exception as exc:
-                self.content_error = str(exc)
-                self.log(f"Error preparando contenido: {exc}")
+            self._live_cache_time = 0.0
+        estaticos: list[bytes] | None = None
+        frames: list[tuple[list[bytes], float]] = []
+        base = None
+        try:
+            if self.mode == "gif":
+                frames = self._build_gif()
+            elif self.mode == "image":
+                estaticos = self._build_image()
+            elif self.mode == "overlay":
+                base = self._build_overlay_base()
+            self.content_error = None
+        except Exception as exc:
+            self.content_error = str(exc)
+            self.log(f"Error preparando contenido: {exc}")
+        with self._lock:
+            self._static_packets = estaticos
+            self._frames = frames
+            self._base_image = base
 
     def _source(self) -> Path:
         return resolve_source_path(self.config, self.config_path)
 
-    def _prepare_image(self) -> None:
+    def _build_image(self) -> list[bytes]:
         source = self._source()
         if not source.exists():
             raise FileNotFoundError(f"No existe la imagen: {source}")
@@ -183,15 +194,15 @@ class DisplayEngine:
                                   quality_key=str(source))
             data = out.read_bytes()
             self._write_preview(dashboard.load_base_image(source, 0))
-        self._static_packets = prepare_packets(data)
+        return prepare_packets(data)
 
-    def _prepare_overlay_base(self) -> None:
+    def _build_overlay_base(self):
         source = self._source()
         if not source.exists():
             raise FileNotFoundError(f"No existe la imagen: {source}")
-        self._base_image = dashboard.load_base_image(source, 0)
+        return dashboard.load_base_image(source, 0)
 
-    def _prepare_gif(self) -> None:
+    def _build_gif(self) -> list[tuple[list[bytes], float]]:
         source = self._source()
         if not source.exists():
             raise FileNotFoundError(f"No existe el GIF: {source}")
@@ -203,7 +214,7 @@ class DisplayEngine:
         overlay = bool(self.config["display"].get("overlay_temps"))
         unit = (self.config.get("dashboard", {}) or {}).get(
             "temperature_unit", "celsius")
-        self._frames = []
+        resultado: list[tuple[list[bytes], float]] = []
         for index, (path, delay) in enumerate(frames):
             if overlay:
                 base = dashboard.load_base_image(path)
@@ -218,13 +229,14 @@ class DisplayEngine:
                 imaging.convert_image(path, jpeg, self.rotate,
                                       quality_key=str(source))
             datos = jpeg.read_bytes()
-            self._frames.append((prepare_packets(datos), delay))
-        if self._frames:
+            resultado.append((prepare_packets(datos), delay))
+        if resultado:
             # La vista previa es el primer cuadro tal como se vera en el LCD.
             if overlay:
                 self._write_preview(self._tmpdir / "gifov_0000.png")
             else:
                 self._write_preview(dashboard.load_base_image(frames[0][0], 0))
+        return resultado
 
     def _write_preview(self, image) -> None:
         """Guarda una copia PNG de lo que se envia, para la vista previa.
@@ -468,11 +480,13 @@ class DisplayEngine:
                 continue
             try:
                 self.send_cycle()
-                self.cycles += 1
             except Exception as exc:
                 self.last_error = str(exc)
                 self.log(f"Error en el ciclo de envio: {exc}", "error")
                 self.disconnect()
+            else:
+                # Solo cuentan los ciclos que se enviaron de verdad.
+                self.cycles += 1
             if self.mode == "gif":
                 continue
             stop_event.wait(self.interval)

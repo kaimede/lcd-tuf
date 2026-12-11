@@ -6,15 +6,17 @@
 # Copyright (C) 2026 Luis
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lcdtuf import config as config_mod
-from lcdtuf import dashboard, imaging
+from lcdtuf import dashboard, imaging, sensors
 from lcdtuf.protocol import (
     ACK_SIGNATURE,
     BULK_LEN,
@@ -1764,3 +1766,193 @@ class TestGuiSinBloqueo(unittest.TestCase):
         self.gui.LcdWindow._render_local_preview(ventana)
         self.assertEqual(len(arrancadas), 1,
                          "el GIF no se vuelve a abrir cada segundo")
+
+
+class TestTiemposDeFfmpeg(unittest.TestCase):
+    def test_todas_las_llamadas_a_ffmpeg_tienen_tope(self):
+        """Un ffmpeg colgado no puede tumbar el motor."""
+        import ast
+        from pathlib import Path as P
+
+        for modulo in ("lcdtuf/imaging.py", "lcdtuf/gifcheck.py"):
+            arbol = ast.parse((P("/home/luis/Documentos/lcd-tuf") / modulo)
+                              .read_text(encoding="utf-8"))
+            for nodo in ast.walk(arbol):
+                if not isinstance(nodo, ast.Call):
+                    continue
+                func = nodo.func
+                if not (isinstance(func, ast.Attribute)
+                        and func.attr == "run"):
+                    continue
+                if not (isinstance(func.value, ast.Name)
+                        and func.value.id == "subprocess"):
+                    continue
+                claves = {kw.arg for kw in nodo.keywords}
+                self.assertIn("timeout", claves,
+                              f"{modulo}: subprocess.run sin timeout")
+                self.assertTrue(
+                    any(kw.arg == "timeout" for kw in nodo.keywords),
+                    f"{modulo}: timeout vacio")
+
+    def test_un_ffmpeg_colgado_da_un_error_claro(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            origen = Path(tmp) / "panel.png"
+            from PIL import Image
+
+            Image.new("RGB", (320, 320)).save(origen)
+            real = imaging.subprocess.run
+
+            def colgado(cmd, *args, **kwargs):
+                raise subprocess.TimeoutExpired(cmd, 30)
+
+            imaging.subprocess.run = colgado
+            try:
+                with self.assertRaises(imaging.ImageError):
+                    imaging.convert_image(origen, Path(tmp) / "salida.jpg", 0)
+            finally:
+                imaging.subprocess.run = real
+
+    def test_extraer_un_gif_inexistente_da_un_error_claro(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            if not imaging.FFMPEG:
+                self.skipTest("ffmpeg no disponible")
+            with self.assertRaises(imaging.ImageError):
+                imaging.extract_gif_frames(Path(tmp) / "no-existe.gif",
+                                          Path(tmp) / "salida")
+
+    def test_extraer_un_gif_crea_el_directorio_de_salida(self):
+        if not imaging.FFMPEG:
+            self.skipTest("ffmpeg no disponible")
+        gif = Path("/home/luis/Documentos/lcd-tuf/gamer.gif")
+        if not gif.exists():
+            self.skipTest("no hay gif de prueba")
+        with tempfile.TemporaryDirectory() as tmp:
+            salida = Path(tmp) / "no" / "existe"
+            cuadros = imaging.extract_gif_frames(gif, salida)
+            self.assertTrue(cuadros)
+            self.assertTrue(salida.is_dir())
+
+
+class TestSensores(unittest.TestCase):
+    def test_lee_todos_los_sensores_de_un_hwmon(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp) / "hwmon"
+            hw = raiz / "hwmon0"
+            hw.mkdir(parents=True)
+            (hw / "name").write_text("coretemp\n", encoding="utf-8")
+            (hw / "temp1_input").write_text("45000\n", encoding="utf-8")
+            (hw / "temp1_label").write_text("Core 0\n", encoding="utf-8")
+            (hw / "temp2_input").write_text("47000\n", encoding="utf-8")
+            (hw / "temp2_label").write_text("Core 1\n", encoding="utf-8")
+            real = sensors.HWMON_DIR
+            sensors.HWMON_DIR = raiz
+            try:
+                temps = sensors.read_temps()
+            finally:
+                sensors.HWMON_DIR = real
+            self.assertEqual(temps.get("coretemp"), 45)
+            self.assertEqual(temps.get("coretemp/Core 0"), 45)
+            self.assertEqual(temps.get("coretemp/Core 1"), 47)
+
+    def test_ignora_los_valores_basura(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp) / "hwmon"
+            hw = raiz / "hwmon0"
+            hw.mkdir(parents=True)
+            (hw / "name").write_text("raro\n", encoding="utf-8")
+            (hw / "temp1_input").write_text("no es un numero\n",
+                                            encoding="utf-8")
+            real = sensors.HWMON_DIR
+            sensors.HWMON_DIR = raiz
+            try:
+                temps = sensors.read_temps()
+            finally:
+                sensors.HWMON_DIR = real
+            self.assertNotIn("raro", temps)
+
+    def test_el_muestreador_de_cpu_no_se_pisa_entre_consumidores(self):
+        """Cada consumidor usa su propia muestra anterior."""
+        primero = sensors.CpuSampler()
+        segundo = sensors.CpuSampler()
+        self.assertIsNone(primero.read())
+        self.assertIsNone(segundo.read())
+        # Cada uno guardo su propia muestra: el segundo no parte de la
+        # del primero, asi que no se pisan.
+        self.assertIsNotNone(primero._last)
+        self.assertIsNotNone(segundo._last)
+        self.assertIsNot(primero._last, segundo._last)
+
+
+class TestParadaOrdenada(unittest.TestCase):
+    def test_el_daemon_espera_al_hilo_del_motor(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = config_mod.default_config()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            parado = threading.Event()
+
+            def motor():
+                parado.wait(2.0)
+
+            hilo = threading.Thread(target=motor, name="engine")
+            daemon._threads.append(hilo)
+            hilo.start()
+            daemon.stop()
+            self.assertFalse(hilo.is_alive(),
+                             "el motor deberia haberse parado antes de limpiar")
+
+
+class TestPrepararFueraDelLock(unittest.TestCase):
+    def test_preparar_no_toma_el_lock_del_motor(self):
+        """Con el lock tomado, el bucle de envio no puede escribir nada."""
+        import threading
+
+        from lcdtuf import engine as engine_mod
+        from lcdtuf import imaging
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origen = Path(tmp) / "panel.png"
+            Image.new("RGB", (320, 320)).save(origen)
+            config = config_mod.default_config()
+            config["display"]["mode"] = "image"
+            config["source"]["path"] = str(origen)
+            motor = engine_mod.DisplayEngine(config, None, None)
+            self.addCleanup(motor.close)
+
+            libre = {}
+            real = imaging.convert_image
+
+            def lento(input_path, output_path, rotate_degrees=0,
+                      quality_key=None):
+                # Otro hilo intenta coger el lock del motor mientras se
+                # convierte: si puede, el lock no estaba tomado.
+                resultado = {}
+
+                def otro():
+                    resultado["libre"] = motor._lock.acquire(timeout=0.5)
+                    if resultado.get("libre"):
+                        motor._lock.release()
+
+                hilo = threading.Thread(target=otro)
+                hilo.start()
+                hilo.join()
+                libre.update(resultado)
+                return real(input_path, output_path, rotate_degrees,
+                            quality_key)
+
+            imaging.convert_image = lento
+            try:
+                motor.prepare()
+            finally:
+                imaging.convert_image = real
+            self.assertTrue(libre.get("libre"),
+                            "prepare no debe tomar el lock del motor")
+            self.assertTrue(motor._static_packets)

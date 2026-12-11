@@ -1,8 +1,12 @@
-# LCD TUF Gaming LC III 360 ARGB LCD - Control en CachyOS
+# LCD TUF Gaming LC III 360 ARGB LCD - Control en Linux
 
 Control del LCD del refrigerador ASUS TUF Gaming LC III 360 ARGB
 (USB `0b05:1c7b`) desde Linux, con **interfaz grafica GTK4**, un **daemon
 systemd** que mantiene la pantalla siempre encendida y la CLI original.
+
+Funciona en cualquier distribucion de Linux con systemd: el nucleo solo usa
+la libreria estandar y el kernel (`/dev/hidraw*`, `/sys`, `/proc`). Esta
+probado en CachyOS.
 
 ## Como queda
 
@@ -27,14 +31,51 @@ sudo ./scripts/install.sh
 ```
 
 Eso instala el servicio systemd `lcd-tuf.service` (como root, porque abrir
-`/dev/hidraw*` lo requiere), lo habilita al arranque y añade el acceso
-"LCD TUF" al menu de aplicaciones.
+`/dev/hidraw*` lo requiere), lo habilita al arranque, crea el comando
+`~/.local/bin/lcd-tuf`, anade el acceso "LCD TUF" al menu de aplicaciones y
+prepara `config.toml` rellenando lo que falte (no hay rutas absolutas ni
+nombres de usuario en el repo: todo se deduce de donde este el proyecto).
+
+El instalador **no instala nada del sistema**: comprueba las dependencias y
+te dice que paquetes faltan segun tu distro. Si prefieres tambien poder usar
+el panel sin root, instala la regla udev:
+
+```bash
+sudo ./scripts/install.sh --udev
+```
 
 Para desinstalarlo:
 
 ```bash
-sudo ./scripts/uninstall.sh
+sudo ./scripts/uninstall.sh            # y --udev si la instalaste asi
 ```
+
+### Requisitos por distro
+
+El nucleo no necesita nada externo. Esto es solo para la GUI, el dashboard y
+la conversion de imagenes:
+
+| Dependencia | Arch / CachyOS | Debian / Ubuntu | Fedora | Para que sirve |
+|---|---|---|---|---|
+| Python 3.11+ | `python` | `python3` | `python3` | nucleo (usa `tomllib`) |
+| Pillow | `python-pillow` | `python3-pil` | `python3-pillow` | dashboard y conversion |
+| tomlkit | `python-tomlkit` | `python3-tomlkit` | `python3-tomlkit` | opcional: conserva comentarios del TOML |
+| PyGObject | `python-gobject` | `python3-gi` | `python3-gobject` | **obligatorio para la GUI** |
+| GTK4 | `gtk4` | `gir1.2-gtk-4.0` | `gtk4` | GUI |
+| libadwaita | `libadwaita` | `gir1.2-adw-1` | `libadwaita` | GUI |
+| ffmpeg | `ffmpeg` | `ffmpeg` | `ffmpeg` | conversion de imagenes (Pillow hace de respaldo) |
+
+### Compatibilidad
+
+| Elemento | Requisito |
+|---|---|
+| Nucleo, daemon y CLI | Linux con systemd y Python 3.11+ |
+| Interfaz grafica | GTK **4.8+** y libadwaita **1.4+** (GNOME 45+) |
+
+Distribuciones con la GUI lista: Arch, CachyOS, Manjaro, Fedora 40+,
+Ubuntu 24.04, Debian 13 y openSUSE Tumbleweed. En Debian 12 y Ubuntu 22.04
+el daemon y la CLI funcionan, pero la GUI necesita libadwaita 1.4+
+(comprueba con `./lcd-tuf doctor`).
 
 ### Permisos del dispositivo
 
@@ -70,6 +111,7 @@ configuracion y muestra una vista previa local.
 
 ```bash
 ./lcd-tuf doctor                 # comprueba entorno, dispositivo y permisos
+./lcd-tuf init                    # prepara la configuracion para esta maquina
 ./lcd-tuf show screen.jpg        # envia la imagen en bucle (foreground)
 ./lcd-tuf show --once            # envia una vez y sale
 ./lcd-tuf show anim.gif --gif    # reproduce un GIF
@@ -100,7 +142,7 @@ interface_init = 0
 interface_bulk = 1
 
 [source]
-path = "./screen.jpg"
+path = "./screen.jpg"     # relativa al directorio de este fichero
 rotate_degrees = 0
 
 [display]
@@ -121,11 +163,16 @@ reload_check_interval_ms = 500
 
 [daemon]
 socket_path = "/run/lcd-tuf/control.sock"
-control_user = "luis"      # quien puede hablar con el socket
+control_user = ""         # vacio = el propietario de este fichero
 
 [logging]
 level = "info"            # debug | info | warn | error
 ```
+
+El fichero **no lleva rutas absolutas**: `source.path` es relativa al
+directorio del propio TOML, asi que el repositorio se puede clonar donde sea.
+`control_user` vacio significa "el daemon deduce el usuario del propietario
+de este fichero"; el instalador lo rellena con el usuario que instala.
 
 La GUI escribe este fichero cuando pulsas "Aplicar ahora".
 
@@ -186,11 +233,15 @@ El daemon esta pensado para que no haya que tocar nada a mano:
 - `ffmpeg` y `ffprobe` para convertir imagenes (Pillow es el respaldo si
   falta ffmpeg, pero el encoder de referencia es ffmpeg: ver
   `docs/protocol.md`).
-- `python-pillow` para el dashboard y la vista previa.
-- `python-tomlkit` (opcional) para que el daemon conserve los comentarios y
+- Pillow para el dashboard y la vista previa.
+- tomlkit (opcional) para que el daemon conserve los comentarios y
   el formato al reescribir `config.toml`. Sin el, funciona igual pero el
   fichero se regenera sin comentarios.
-- `gtk4` y `libadwaita` para la interfaz grafica.
+- PyGObject, GTK4 y libadwaita para la interfaz grafica.
+
+Los nombres de paquete exactos estan en
+[Requisitos por distro](#requisitos-por-distro) y `./lcd-tuf doctor` te dice
+que falta en tu maquina.
 
 ## Tests
 

@@ -82,7 +82,7 @@ def _build_config(args, config_path: Path) -> dict:
 def cmd_show(args) -> int:
     config_path = find_config(args.config)
     config = _build_config(args, config_path)
-    problems = config_mod.validate_config(config)
+    problems = config_mod.validate_config(config, config_path)
     if problems:
         for problem in problems:
             print(f"Error: {problem}", file=sys.stderr)

@@ -302,7 +302,8 @@ def save_config(path: Path | str, config: dict) -> Path:
     return path
 
 
-def validate_config(config: dict) -> list[str]:
+def validate_config(config: dict,
+                    config_path: Path | str | None = None) -> list[str]:
     """Devuelve una lista de problemas detectados en la configuracion."""
     problems: list[str] = []
     mode = config["display"]["mode"]
@@ -318,4 +319,27 @@ def validate_config(config: dict) -> list[str]:
     brightness = config["display"].get("brightness", 100)
     if not isinstance(brightness, int) or not (0 <= brightness <= 100):
         problems.append(f"brightness invalido: {brightness} (usa 0-100)")
+    dashboard = config.get("dashboard", {}) or {}
+    time_format = str(dashboard.get("time_format", "24h")).lower()
+    if time_format not in ("24h", "12h"):
+        problems.append(f"time_format invalido: {time_format} (usa 24h o 12h)")
+    unit = str(dashboard.get("temperature_unit", "celsius")).lower()
+    if unit not in ("celsius", "fahrenheit"):
+        problems.append(
+            f"temperature_unit invalido: {unit} (usa celsius o fahrenheit)")
+    # El modo y el fichero tienen que contar la misma historia: un GIF
+    # enviado como imagen estatica no se anima, y una foto enviada como
+    # GIF no tiene cuadros. Solo se avisa si el fichero existe de verdad:
+    # sin la ruta del TOML no se puede saber que hay en esa ruta.
+    if config_path is not None:
+        try:
+            source = resolve_source_path(config, config_path)
+        except (OSError, ValueError):
+            source = None
+        if source is not None and source.exists():
+            suffix = source.suffix.lower()
+            if suffix == ".gif" and mode != "gif":
+                problems.append('La fuente es un GIF: usa mode = "gif"')
+            if suffix in (".png", ".jpg", ".jpeg") and mode == "gif":
+                problems.append('La fuente no es un GIF: usa mode = "image"')
     return problems

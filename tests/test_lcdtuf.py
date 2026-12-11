@@ -1884,6 +1884,33 @@ class TestSensores(unittest.TestCase):
 
 
 class TestParadaOrdenada(unittest.TestCase):
+    def test_la_configuracion_invalida_se_avisa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text(
+                '[display]\nmode = "image"\n'
+                '[dashboard]\ntime_format = "25h"\n'
+                'temperature_unit = "kelvin"\n',
+                encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            problemas = config_mod.validate_config(config, config_path)
+            self.assertTrue(any("time_format" in p for p in problemas))
+            self.assertTrue(any("temperature_unit" in p for p in problemas))
+
+    def test_el_modo_y_el_fichero_tienen_que_contar_lo_mismo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            foto = Path(tmp) / "foto.png"
+            foto.write_bytes(b"\x89PNG\r\n\x1a\n")
+            config_path.write_text(
+                '[display]\nmode = "gif"\n[source]\npath = "./foto.png"\n',
+                encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            problemas = config_mod.validate_config(config, config_path)
+            self.assertTrue(any("no es un GIF" in p for p in problemas))
+            # Sin la ruta del TOML no se puede comprobar nada: no se avisa.
+            self.assertEqual(config_mod.validate_config(config), [])
+
     def test_el_daemon_espera_al_hilo_del_motor(self):
         from lcdtuf import daemon as daemon_mod
 

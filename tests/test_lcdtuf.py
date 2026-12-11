@@ -148,6 +148,161 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(resolved, (REPO / "screen.jpg").resolve())
 
 
+class TestPortabilidad(unittest.TestCase):
+    """El proyecto tiene que funcionar en cualquier maquina."""
+
+    def test_repo_config_sin_rutas_absolutas(self):
+        texto = (REPO / "config.toml").read_text(encoding="utf-8")
+        self.assertNotIn("/home/", texto)
+        self.assertNotIn("luis", texto)
+
+    def test_lanzador_del_repo_no_es_plantilla(self):
+        """El instalador no debe machacar el lanzador del repositorio.
+
+        Es lo que pasaba cuando ~/.local/bin/lcd-tuf era un enlace simbolico
+        a este fichero: la redireccion seguia el enlace y dejaba aqui la
+        plantilla sin sustituir.
+        """
+        import os
+
+        texto = (REPO / "lcd-tuf").read_text(encoding="utf-8")
+        self.assertNotIn("__REPO__", texto)
+        self.assertNotIn("__PYTHON__", texto)
+        self.assertTrue(os.access(REPO / "lcd-tuf", os.X_OK))
+
+    def test_las_plantillas_conservan_sus_placeholders(self):
+        unit = (REPO / "systemd/lcd-tuf.service").read_text(encoding="utf-8")
+        self.assertIn("__REPO__", unit)
+        self.assertIn("__PYTHON__", unit)
+        desktop = (REPO / "scripts/lcd-tuf.desktop").read_text(encoding="utf-8")
+        self.assertIn("__BIN__", desktop)
+
+    def test_portable_path_relativa(self):
+        from lcdtuf.cli import _portable_path
+
+        base = Path("/tmp/lcdtuf-base")
+        self.assertEqual(_portable_path(base / "gamer.gif", base), "./gamer.gif")
+        self.assertEqual(_portable_path(Path("/otro/lugar.jpg"), base),
+                         "/otro/lugar.jpg")
+
+    def test_control_user_se_deduce_del_toml(self):
+        import getpass
+        import os
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text('[daemon]\ncontrol_user = ""\n',
+                                   encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            usuario = daemon._resolve_control_user()
+            if os.geteuid() == 0:
+                # Con el TOML de root no hay usuario que deducir.
+                self.assertEqual(usuario, "")
+            else:
+                self.assertEqual(usuario, getpass.getuser())
+
+    def test_control_user_explicito_manda(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config = config_mod.default_config()
+            config["daemon"]["control_user"] = "alguien"
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            self.assertEqual(daemon._resolve_control_user(), "alguien")
+
+    def test_socket_propietario_del_usuario(self):
+        import os
+        import socket
+        import stat
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_path = Path(tmp) / "control.sock"
+            servidor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            servidor.bind(str(socket_path))
+            servidor.close()
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text('[daemon]\ncontrol_user = ""\n',
+                                   encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=socket_path,
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            daemon._apply_socket_permissions()
+            modo = stat.S_IMODE(os.stat(socket_path).st_mode)
+            if os.geteuid() == 0:
+                self.assertIn(modo, (0o660, 0o666))
+            else:
+                self.assertEqual(modo, 0o660)
+
+    def test_init_rellena_lo_que_falta(self):
+        import argparse
+
+        from lcdtuf import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text(
+                'basedir = "config_dir"\n'
+                '[source]\npath = "./no-existe.jpg"\n'
+                '[display]\nmode = "image"\n'
+                '[daemon]\ncontrol_user = ""\n',
+                encoding="utf-8",
+            )
+            imagen = Path(tmp) / "panel.gif"
+            imagen.write_bytes(b"GIF89a")
+            args = argparse.Namespace(config=str(config_path), user="tester",
+                                      source=str(imagen))
+            self.assertEqual(cli.cmd_init(args), 0)
+            config = config_mod.load_config(config_path)
+            self.assertEqual(config["daemon"]["control_user"], "tester")
+            self.assertEqual(config["source"]["path"], "./panel.gif")
+            self.assertEqual(config["display"]["mode"], "gif")
+
+    def test_init_no_pisa_lo_ya_puesto(self):
+        import argparse
+
+        from lcdtuf import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text(
+                '[source]\npath = "./mio.gif"\n'
+                '[display]\nmode = "gif"\n'
+                '[daemon]\ncontrol_user = "otro"\n',
+                encoding="utf-8",
+            )
+            imagen = Path(tmp) / "mio.gif"
+            imagen.write_bytes(b"GIF89a")
+            args = argparse.Namespace(config=str(config_path), user="tester",
+                                      source=None)
+            self.assertEqual(cli.cmd_init(args), 0)
+            config = config_mod.load_config(config_path)
+            self.assertEqual(config["daemon"]["control_user"], "otro")
+            self.assertEqual(config["source"]["path"], "./mio.gif")
+
+
 class TestDashboardUnits(unittest.TestCase):
     def test_celsius_and_fahrenheit(self):
         self.assertEqual(dashboard._fmt_temp(45), "45\u00b0C")

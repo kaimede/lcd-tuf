@@ -2,5 +2,18 @@
 # Lanzador del proyecto lcd-tuf (paquete Python en ./lcdtuf).
 # Se resuelve el enlace simbolico para que tambien funcione desde ~/.local/bin.
 SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
-cd "$(dirname "$SCRIPT")"
-exec python3 -m lcdtuf "$@"
+cd "$(dirname "$SCRIPT")" || exit 1
+
+# Interprete: el del PATH, o el habitual del sistema si no esta en el PATH.
+PYTHON="${LCD_TUF_PYTHON:-python3}"
+if ! command -v "$PYTHON" >/dev/null 2>&1; then
+    for candidato in /usr/bin/python3 /usr/local/bin/python3 \
+                     /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11; do
+        if [[ -x "$candidato" ]]; then
+            PYTHON="$candidato"
+            break
+        fi
+    done
+fi
+
+exec "$PYTHON" -m lcdtuf "$@"

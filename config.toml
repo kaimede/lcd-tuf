@@ -17,8 +17,9 @@ level = "info"
 color = true
 
 [source]
-# Ruta de la imagen o GIF. Relativa al directorio de este fichero (basedir).
-path = "/home/luis/Documentos/lcd-tuf/gamer.gif"
+# Ruta de la imagen o GIF. Relativa al directorio de este fichero (basedir),
+# asi el repositorio se puede mover o clonar donde sea.
+path = "./gamer.gif"
 # Rotacion en grados: 0, 90, 180 o 270.
 rotate_degrees = 180
 
@@ -52,4 +53,6 @@ socket_path = "/run/lcd-tuf/control.sock"
 preview_path = "/run/lcd-tuf/preview.png"
 runtime_dir = "/run/lcd-tuf"
 # Usuario que puede hablar con el socket de control (la GUI).
-control_user = "luis"
+# Vacio = se deduce del propietario de este fichero. El instalador
+# (scripts/install.sh) lo rellena con el usuario que instala el servicio.
+control_user = ""

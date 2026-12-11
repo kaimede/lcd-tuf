@@ -494,6 +494,49 @@ class TestPortabilidad(unittest.TestCase):
             # El TOML en disco no se toca.
             self.assertNotIn("atacado", config_path.read_text(encoding="utf-8"))
 
+    def test_la_vista_previa_no_sale_del_runtime_dir(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "run"
+            fuera = Path(tmp) / "fuera" / "preview.png"
+            config = config_mod.default_config()
+            config["daemon"]["preview_path"] = str(fuera)
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=runtime / "control.sock",
+                runtime_dir=runtime,
+                preview_path=fuera,
+            )
+            self.addCleanup(daemon.engine.close)
+            self.assertEqual(daemon.preview_path, runtime / "preview.png")
+            # Y el motor no crea directorios fuera del runtime_dir.
+            self.assertEqual(daemon.engine.preview_path,
+                             runtime / "preview.png")
+            imagen = Path(tmp) / "panel.png"
+            from PIL import Image
+
+            Image.new("RGB", (320, 320)).save(imagen)
+            daemon.engine._write_preview(imagen)
+            self.assertTrue((runtime / "preview.png").exists())
+            self.assertFalse(fuera.parent.exists())
+
+    def test_la_vista_previa_dentro_del_runtime_dir_se_respeta(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "run"
+            dentro = runtime / "preview.png"
+            config = config_mod.default_config()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=runtime / "control.sock",
+                runtime_dir=runtime,
+                preview_path=dentro,
+            )
+            self.addCleanup(daemon.engine.close)
+            self.assertEqual(daemon.preview_path, dentro)
+
     def test_init_rellena_lo_que_falta(self):
         import argparse
 

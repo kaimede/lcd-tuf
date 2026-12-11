@@ -64,14 +64,14 @@ class LcdDaemon:
                  runtime_dir: Path | str | None = None, logger=_log):
         self.config = config
         self.config_path = Path(config_path) if config_path else None
+        self.log = logger
         daemon_cfg = config.get("daemon", {})
         self.runtime_dir = Path(runtime_dir or daemon_cfg.get("runtime_dir")
                                 or DEFAULT_RUNTIME_DIR)
         self.socket_path = Path(socket_path or daemon_cfg.get("socket_path")
                                 or self.runtime_dir / "control.sock")
-        self.preview_path = Path(preview_path or daemon_cfg.get("preview_path")
-                                 or self.runtime_dir / "preview.png")
-        self.log = logger
+        self._preview_override = Path(preview_path) if preview_path else None
+        self.preview_path = self._safe_preview_path()
         self.engine = DisplayEngine(config, self.config_path, self.preview_path,
                                      logger=self.log)
         self._stop = threading.Event()
@@ -252,6 +252,36 @@ class LcdDaemon:
         except (ImportError, KeyError, OSError):
             return ""
 
+    def _safe_preview_path(self) -> Path:
+        """Confirma que la vista previa se escribe dentro del runtime_dir.
+
+        El daemon corre como root: si el TOML puede poner la vista previa
+        en cualquier ruta, el root crea directorios y escribe ficheros
+        donde le digan. Fuera del runtime_dir se cae al destino de por
+        defecto, dentro de /run/lcd-tuf.
+        """
+        runtime = self.runtime_dir.resolve()
+        daemon_cfg = self.config.get("daemon", {}) or {}
+        candidato = self._preview_override or daemon_cfg.get("preview_path")
+        if candidato:
+            candidato = Path(candidato)
+            try:
+                resuelto = candidato.resolve()
+            except OSError:
+                resuelto = candidato
+            if resuelto == runtime or runtime in resuelto.parents:
+                return candidato
+        destino = runtime / "preview.png"
+        if candidato:
+            self.log(f"La vista previa fuera de {runtime}: se usa {destino}",
+                     "warn")
+        return destino
+
+    def _refresh_preview_path(self) -> None:
+        """Recalcula la ruta de la vista previa tras un cambio de config."""
+        self.preview_path = self._safe_preview_path()
+        self.engine.preview_path = self.preview_path
+
     def _apply_socket_permissions(self) -> None:
         """Deja el socket accesible solo por el usuario configurado.
 
@@ -423,6 +453,7 @@ class LcdDaemon:
             self.config = merged
             self._apply_log_settings()
             self._apply_socket_permissions()
+            self._refresh_preview_path()
             self.engine.set_config(merged)
             return {"ok": True, "status": self.status()}
 
@@ -440,6 +471,7 @@ class LcdDaemon:
             self.config = fresh
             self._apply_log_settings()
             self._apply_socket_permissions()
+            self._refresh_preview_path()
             self.engine.set_config(fresh)
             return {"ok": True, "status": self.status()}
 

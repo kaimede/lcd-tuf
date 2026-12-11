@@ -164,5 +164,16 @@ seguridad de la misma familia que S6, y se cierra en el mismo commit.
 - T28: `245acd5` (se validan el formato del reloj, la unidad de temperatura y la coherencia entre el modo y el fichero, solo cuando el fichero existe).
 - T29+T30: `d291af2` (la GUI guarda la imagen con ruta relativa y expone el reloj y las unidades).
 - T11 y T12: T12 en `cd15070`; T11 (escapar la ruta al sustituir los marcadores) llego con `scripts/render-template.py` en `56fb352`.
-- Estado final: 110 tests en verde (`python3 -m unittest discover -s tests`), 35 commits en `chore/plan-mejoras`, sin push.
+**L11** (verificacion independiente):
+- El verificador (`gentle-ai-verify`) reviso el rango `6cd885b..cd15070` con pruebas reales (socket de verdad, daemon de verdad, como root simulado) y dio **S1, S2, S3, S6, S7, S8, S13, S16 y S20 cumplidas**, mas los puntos 2-5 del encargo.
+- Defectos que encontro y que se han corregido en `c36ffde`:
+  - **D1 (grave, introducido aqui)**: la plantilla de la unidad habia perdido la seccion `[Install] WantedBy=multi-user.target`, asi que el servicio no se habilitaba en el arranque y el instalador reportaba "Listo" igual. Corregido y con test.
+  - **D2**: el instalador ejecutaba `scripts/render-template.py` (del checkout del usuario) como root. Ahora el renderizado se hace como el usuario del servicio y root solo copia el resultado.
+  - **D3 (preexistente)**: una seccion que no es una tabla se aceptaba, reventaba el manejador y dejaba `daemon = "x"` en el TOML. Ahora se rechaza.
+  - **D4 (preexistente)**: el escritor TOML sin tomlkit no escapaba los caracteres de control (`\x07`), y el parser los rechaza. Ahora se escapan.
+  - **D5**: `daemon.control_user` se podia cambiar desde el socket, moviendo el ancla de las credenciales de par. Ahora es clave de despliegue.
+  - **D7 (advisory)**: el daemon ajustaba los permisos del `runtime_dir` sin mirar de quien era. Ahora solo si es suyo.
+- Queda sin corregir a proposito: **D6**, el `umask(0177)` del `bind()` es de todo el proceso durante unos microsegundos (no hay forma de acotarlo mas sin cambiar el modo de crear el socket).
+- La revision nativa (RDD) sigue sin poder ejecutarse: el routing global de Gentle Shell no tiene modelo para las lentes de revision. Es lo unico que bloquea el cierre formal de la revision.
+
 - Queda pendiente fuera del codigo: (a) la revision nativa no pudo ejecutarse porque el routing global de Gentle Shell no tiene modelo para `review-risk` (lo tiene que asignar la persona en los ajustes); (b) el `uninstall.sh` y la unidad solo se han probado en `--dry-run` y con `bash -n`, no en una instalacion real, porque eso pide root y reiniciar el servicio en esta maquina; (c) el job de `ruff` de la CI es el primero que se ejecuta, asi que puede sacar avisos.

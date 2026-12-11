@@ -97,7 +97,10 @@ class LcdDaemon:
     def start(self) -> None:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(self.runtime_dir, 0o755)
+            # Solo se ajustan los permisos si el directorio es nuestro: no
+            # se tocan los de otro usuario.
+            if os.stat(self.runtime_dir).st_uid == os.geteuid():
+                os.chmod(self.runtime_dir, 0o755)
         except OSError:
             pass
         self._start_control_server()

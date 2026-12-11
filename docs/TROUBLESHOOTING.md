@@ -56,7 +56,7 @@ encendida deja el script en bucle (sin `--once`).
 - Un GIF debe reproducirse con `--gif`:
 
 ```bash
-sudo python3 ~/Documentos/lcd-tuf/lcd-show.py animacion.gif --gif
+sudo python3 ~/ruta/al/repo/lcd-show.py animacion.gif --gif
 ```
 
 - Si se ve "a saltos" o cortado, el cuadro tarda demasiado en convertirse.

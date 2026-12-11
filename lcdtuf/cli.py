@@ -230,10 +230,15 @@ def cmd_init(args) -> int:
         if current.exists():
             source = current
         else:
-            for name in DEFAULT_SOURCE_CANDIDATES:
-                candidate = base / name
-                if candidate.exists():
-                    source = candidate
+            # Se busca en el directorio del TOML y en la raiz del proyecto:
+            # si el TOML se ha movido a otra carpeta, esto lo arregla.
+            for directorio in (base, PACKAGE_ROOT.resolve()):
+                for name in DEFAULT_SOURCE_CANDIDATES:
+                    candidate = directorio / name
+                    if candidate.exists():
+                        source = candidate
+                        break
+                if source is not None:
                     break
     if source is not None:
         config["source"]["path"] = _portable_path(source, base)

@@ -280,6 +280,31 @@ class TestPortabilidad(unittest.TestCase):
             self.assertEqual(config["source"]["path"], "./panel.gif")
             self.assertEqual(config["display"]["mode"], "gif")
 
+    def test_init_repara_una_ruta_rota(self):
+        """Si el TOML se mueve a otra carpeta, init encuentra la imagen."""
+        import argparse
+
+        from lcdtuf import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp) / "config"
+            config_dir.mkdir()
+            config_path = config_dir / "config.toml"
+            config_path.write_text(
+                'basedir = "config_dir"\n'
+                '[source]\npath = "./no-existe.gif"\n'
+                '[display]\nmode = "gif"\n'
+                '[daemon]\ncontrol_user = ""\n',
+                encoding="utf-8",
+            )
+            args = argparse.Namespace(config=str(config_path), user=None,
+                                      source=None)
+            self.assertEqual(cli.cmd_init(args), 0)
+            config = config_mod.load_config(config_path)
+            final = config_mod.resolve_source_path(config, config_path)
+            self.assertTrue(final.exists(), f"{final} deberia existir")
+            self.assertEqual(final.name, "gamer.gif")
+
     def test_init_no_pisa_lo_ya_puesto(self):
         import argparse
 

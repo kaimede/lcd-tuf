@@ -1,21 +1,21 @@
 """Cliente del socket de control del daemon."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import json
 import socket
 from pathlib import Path
 
-
-class DaemonUnavailable(RuntimeError):
-    """El daemon no esta escuchando."""
-
 # Tope de la respuesta del daemon (4 MB): el estado incluye la
 # configuracion completa, pero no tiene por que ser mas grande.
 MAX_REPLY_BYTES = 4_000_000
 
-# Copyright (C) 2026 Luis
-# SPDX-License-Identifier: AGPL-3.0-or-later
+
+class DaemonUnavailable(RuntimeError):
+    """El daemon no esta escuchando."""
 
 
 class ControlClient:

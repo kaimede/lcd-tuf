@@ -1,5 +1,8 @@
 """Interfaz de linea de comandos de lcd-tuf."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import argparse
@@ -428,9 +431,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def legacy_main(argv: list[str] | None = None) -> int:
     """Parser antiguo de lcd-show.py, compatible con los flags del README."""
-
-# Copyright (C) 2026 Luis
-# SPDX-License-Identifier: AGPL-3.0-or-later
     parser = argparse.ArgumentParser(
         prog="lcd-show.py",
         description="Show an image on the ASUS LCD cooler (modo legacy)",

@@ -1,5 +1,8 @@
 """Lectura de sensores y metricas del sistema (solo /proc y /sys)."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import os
@@ -11,9 +14,6 @@ HWMON_DIR = Path("/sys/class/hwmon")
 
 def read_temps() -> dict[str, int]:
     """Temperaturas en grados Celsius por sensor hwmon (temp1_input).
-
-# Copyright (C) 2026 Luis
-# SPDX-License-Identifier: AGPL-3.0-or-later
 
     Claves tipicas: k10temp (CPU AMD), amdgpu (GPU), nvme (disco), coretemp.
     """

@@ -134,16 +134,6 @@ def _convert_with_pillow(input_path: Path, output_path: Path,
                 return output_path
     raise ImageError("La imagen no cabe en el LCD")
 
-    from PIL import Image
-
-    with Image.open(input_path) as im:
-        im = im.convert("RGB")
-        if rotate_degrees:
-            im = im.rotate(-rotate_degrees, expand=True)
-        im = im.resize((320, 320), Image.LANCZOS)
-        im.save(output_path, format="JPEG", quality=88, subsampling=2)
-    return output_path
-
 
 def frame_timestamps(input_path: Path) -> list[float]:
     if not FFPROBE:

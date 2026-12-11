@@ -1,5 +1,8 @@
 """Carga y guardado de la configuracion TOML."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import os
@@ -11,9 +14,6 @@ DEFAULT_CONFIG_NAME = "config.toml"
 
 class HexInt(int):
     """Entero que se escribe en TOML como 0x...."""
-
-# Copyright (C) 2026 Luis
-# SPDX-License-Identifier: AGPL-3.0-or-later
 
 
 DEFAULTS: dict = {

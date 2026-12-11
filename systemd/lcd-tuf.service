@@ -15,3 +15,15 @@ Restart=always
 RestartSec=3
 RuntimeDirectory=lcd-tuf
 RuntimeDirectoryMode=0755
+
+# Endurecimiento de la unidad (S13).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/run/lcd-tuf
+# ProtectHome NO se usa a proposito: el daemon escribe el config.toml del
+# usuario (comando apply) y la configuracion vive en el home por decision.
+# DevicePolicy=closed tampoco se usa: el daemon necesita /dev/hidraw* y los
+# dispositivos de caracteres habituales de Python; cerrarlos deja el
+# servicio sin poder arrancar y aqui no hay forma de probarlo.

@@ -895,6 +895,23 @@ class TestInstalador(unittest.TestCase):
         self.assertNotIn("__LIBDIR__", texto)
         self.assertNotIn("__CONFIG__", texto)
 
+    def test_la_unidad_declara_el_endurecimiento(self):
+        unit = (REPO / "systemd/lcd-tuf.service").read_text(encoding="utf-8")
+        for directiva in ("NoNewPrivileges=true", "PrivateTmp=true",
+                          "ProtectSystem=full",
+                          "RestrictAddressFamilies=AF_UNIX",
+                          "ReadWritePaths=/run/lcd-tuf"):
+            self.assertIn(directiva, unit)
+        directivas = [linea.strip() for linea in unit.splitlines()]
+        # ProtectHome bloquearia el config.toml del usuario (lo escribe el
+        # comando apply) y DevicePolicy=closed dejaria al daemon sin
+        # /dev/hidraw*: no se usan a proposito.
+        self.assertFalse([d for d in directivas if d.startswith("ProtectHome")])
+        self.assertFalse([d for d in directivas if d.startswith("DevicePolicy")])
+        # Pero el comentario explica las dos ausencias.
+        self.assertIn("ProtectHome", unit)
+        self.assertIn("DevicePolicy=closed", unit)
+
     def test_el_dry_run_no_escribe_nada(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc, libdir, unit, config = self._dry_run(tmp)

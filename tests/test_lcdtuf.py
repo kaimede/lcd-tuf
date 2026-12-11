@@ -411,7 +411,6 @@ class TestPortabilidad(unittest.TestCase):
         import getpass
         import json
         import socket
-
         from lcdtuf import daemon as daemon_mod
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -536,6 +535,96 @@ class TestPortabilidad(unittest.TestCase):
             )
             self.addCleanup(daemon.engine.close)
             self.assertEqual(daemon.preview_path, dentro)
+
+    def test_una_peticion_enorme_se_rechaza(self):
+        import getpass
+        import json
+        import socket
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_path = Path(tmp) / "control.sock"
+            config = config_mod.default_config()
+            config["daemon"]["control_user"] = getpass.getuser()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=socket_path,
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            daemon._start_control_server()
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cliente:
+                    cliente.settimeout(10.0)
+                    cliente.connect(str(socket_path))
+                    # Mas de 1 MB sin salto de linea.
+                    cliente.sendall(b'{"cmd": "ping", "x": "' +
+                                    b"a" * 1_100_000)
+                    datos = b""
+                    while b"\n" not in datos:
+                        trozo = cliente.recv(4096)
+                        if not trozo:
+                            break
+                        datos += trozo
+                respuesta = json.loads(datos.decode("utf-8").splitlines()[0])
+                self.assertFalse(respuesta["ok"])
+                self.assertIn("demasiado grande", respuesta["error"])
+            finally:
+                daemon.stop()
+
+    def test_una_peticion_con_datos_de_mas_se_rechaza(self):
+        import getpass
+        import json
+        import socket
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_path = Path(tmp) / "control.sock"
+            config = config_mod.default_config()
+            config["daemon"]["control_user"] = getpass.getuser()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=socket_path,
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            daemon._start_control_server()
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cliente:
+                    cliente.settimeout(10.0)
+                    cliente.connect(str(socket_path))
+                    cliente.sendall(b'{"cmd": "ping"}\n{"cmd": "shutdown"}\n')
+                    datos = b""
+                    while b"\n" not in datos:
+                        trozo = cliente.recv(4096)
+                        if not trozo:
+                            break
+                        datos += trozo
+                respuesta = json.loads(datos.decode("utf-8").splitlines()[0])
+                self.assertFalse(respuesta["ok"])
+                self.assertIn("datos de mas", respuesta["error"])
+            finally:
+                daemon.stop()
+
+    def test_hay_un_tope_de_clientes_concurrentes(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = config_mod.default_config()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            for _ in range(daemon_mod.MAX_CLIENTS):
+                self.assertTrue(daemon._client_slots.acquire(blocking=False))
+            self.assertFalse(daemon._client_slots.acquire(blocking=False))
 
     def test_init_rellena_lo_que_falta(self):
         import argparse

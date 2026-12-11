@@ -10,6 +10,10 @@ from pathlib import Path
 class DaemonUnavailable(RuntimeError):
     """El daemon no esta escuchando."""
 
+# Tope de la respuesta del daemon (4 MB): el estado incluye la
+# configuracion completa, pero no tiene por que ser mas grande.
+MAX_REPLY_BYTES = 4_000_000
+
 # Copyright (C) 2026 Luis
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -26,10 +30,18 @@ class ControlClient:
                 sock.connect(self.socket_path)
                 sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
                 chunks = []
+                total = 0
                 while True:
                     data = sock.recv(65536)
                     if not data:
                         break
+                    total += len(data)
+                    # El daemon incrusta la configuracion en la respuesta:
+                    # sin tope, un daemon hostil podria hacer que el
+                    # cliente se coma toda la memoria.
+                    if total > MAX_REPLY_BYTES:
+                        raise DaemonUnavailable(
+                            "Respuesta demasiado grande del daemon")
                     chunks.append(data)
                     if b"\n" in data:
                         break

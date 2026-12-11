@@ -24,6 +24,13 @@ from .engine import DisplayEngine
 
 DEFAULT_RUNTIME_DIR = "/run/lcd-tuf"
 
+# Limite de una peticion del socket de control (1 MB) y de clientes
+# concurrentes: el daemon corre como root y no puede quedar a merced de
+# cualquier proceso local.
+MAX_REQUEST_BYTES = 1_000_000
+MAX_REPLY_BYTES = 4_000_000
+MAX_CLIENTS = 8
+
 LOG_LEVELS = {"debug": 10, "info": 20, "warn": 30, "warning": 30, "error": 40}
 
 COLORS = {
@@ -80,6 +87,8 @@ class LcdDaemon:
         # Inodo del socket que enlazamos: para no borrar, al parar, el
         # socket de otro daemon que se haya puesto en su lugar.
         self._socket_inode: int | None = None
+        # Tope de clientes concurrentes del socket de control.
+        self._client_slots = threading.BoundedSemaphore(MAX_CLIENTS)
         # Serializa los cambios de configuracion: el watcher del TOML y
         # los comandos del socket pueden tocar la config a la vez.
         self._config_lock = threading.Lock()
@@ -319,8 +328,24 @@ class LcdDaemon:
                 continue
             except OSError:
                 break
-            threading.Thread(target=self._handle_client, args=(conn,),
+            # Sin tope de clientes, un proceso local puede agotar los
+            # hilos del daemon simplemente abriendo conexiones.
+            if not self._client_slots.acquire(blocking=False):
+                self.log("Demasiados clientes en el socket de control",
+                         "warn")
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            threading.Thread(target=self._client_loop, args=(conn,),
                              daemon=True).start()
+
+    def _client_loop(self, conn: socket.socket) -> None:
+        try:
+            self._handle_client(conn)
+        finally:
+            self._client_slots.release()
 
     def _control_uid(self) -> int | None:
         """UID del usuario de control, o None si no se puede resolver."""
@@ -376,14 +401,24 @@ class LcdDaemon:
                     chunk = conn.recv(65536)
                     if not chunk:
                         break
+                    # El limite se comprueba ANTES de anexar: si se
+                    # comprueba despues, una peticion enorme se traga
+                    # memoria antes de rechazarse.
+                    if len(data) + len(chunk) > MAX_REQUEST_BYTES:
+                        self._reply(conn, {"ok": False,
+                                           "error": "Peticion demasiado grande"})
+                        return
                     data += chunk
-                    if len(data) > 1_000_000:
-                        break
                 raw = data.decode("utf-8", "replace").strip()
                 if not raw:
                     return
+                lineas = [linea for linea in raw.splitlines() if linea.strip()]
+                if len(lineas) > 1:
+                    self._reply(conn, {"ok": False,
+                                       "error": "Peticion invalida: datos de mas"})
+                    return
                 try:
-                    request = json.loads(raw.splitlines()[0])
+                    request = json.loads(lineas[0])
                 except json.JSONDecodeError:
                     self._reply(conn, {"ok": False, "error": "JSON invalido"})
                     return

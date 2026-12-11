@@ -172,8 +172,13 @@ class TestPortabilidad(unittest.TestCase):
 
     def test_las_plantillas_conservan_sus_placeholders(self):
         unit = (REPO / "systemd/lcd-tuf.service").read_text(encoding="utf-8")
-        self.assertIn("__REPO__", unit)
+        self.assertIn("__LIBDIR__", unit)
+        self.assertIn("__CONFIG__", unit)
         self.assertIn("__PYTHON__", unit)
+        # Ninguna ruta del checkout ni del home se hornea en la plantilla:
+        # las rutas las pone el instalador.
+        self.assertNotIn("/home/", unit)
+        self.assertNotIn(str(REPO), unit)
         desktop = (REPO / "scripts/lcd-tuf.desktop").read_text(encoding="utf-8")
         self.assertIn("__BIN__", desktop)
 
@@ -815,6 +820,106 @@ class TestPortabilidad(unittest.TestCase):
             config = config_mod.load_config(config_path)
             self.assertEqual(config["daemon"]["control_user"], "otro")
             self.assertEqual(config["source"]["path"], "./mio.gif")
+
+
+class TestInstalador(unittest.TestCase):
+    """El servicio no puede ejecutar codigo del home del usuario (S1)."""
+
+    def _render(self, plantilla, valores, tmp):
+        """Renderiza una plantilla con scripts/render-template.py."""
+        import subprocess
+
+        destino = Path(tmp) / "renderizado.txt"
+        subprocess.run(
+            [sys.executable, str(REPO / "scripts/render-template.py"),
+             str(plantilla), str(destino)]
+            + [f"{clave}={valor}" for clave, valor in valores.items()],
+            check=True,
+        )
+        return destino.read_text(encoding="utf-8")
+
+    def _dry_run(self, tmp):
+        """Ejecuta install.sh --dry-run sin tocar el sistema."""
+        import os
+        import subprocess
+
+        libdir = Path(tmp) / "lib" / "lcd-tuf"
+        unit = Path(tmp) / "systemd" / "lcd-tuf.service"
+        config = Path(tmp) / "config.toml"
+        entorno = dict(os.environ)
+        entorno.update({
+            "LCD_TUF_LIBDIR": str(libdir),
+            "LCD_TUF_UNIT": str(unit),
+            "LCD_TUF_CONFIG": str(config),
+        })
+        proc = subprocess.run(
+            ["bash", str(REPO / "scripts/install.sh"), "--dry-run"],
+            capture_output=True, text=True, env=entorno, timeout=120,
+        )
+        return proc, libdir, unit, config
+
+    def test_la_unidad_apunta_al_codigo_instalado(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            libdir = Path(tmp) / "usr" / "lib" / "lcd-tuf"
+            config = Path(tmp) / "home" / "usuario" / "config.toml"
+            texto = self._render(
+                REPO / "systemd/lcd-tuf.service",
+                {"LIBDIR": str(libdir), "CONFIG": str(config),
+                 "PYTHON": sys.executable},
+                tmp,
+            )
+        # El codigo sale de la ruta de root.
+        self.assertIn(f'WorkingDirectory="{libdir}"', texto)
+        self.assertIn(f'PYTHONPATH={libdir}', texto)
+        # Y la configuracion sigue en el home del usuario.
+        self.assertIn(f'--config "{config}"', texto)
+        # El checkout del usuario no aparece por ningun lado.
+        self.assertNotIn(str(REPO), texto)
+        # No queda ningun marcador sin sustituir.
+        self.assertNotIn("__LIBDIR__", texto)
+        self.assertNotIn("__CONFIG__", texto)
+        self.assertNotIn("__PYTHON__", texto)
+
+    def test_las_rutas_con_ampersand_y_pipe_sobreviven(self):
+        """Regresion: con sed, & rompia la unidad y | rompia el comando."""
+        with tempfile.TemporaryDirectory() as tmp:
+            texto = self._render(
+                REPO / "systemd/lcd-tuf.service",
+                {"LIBDIR": "/srv/dir&con|amp",
+                 "CONFIG": "/home/usu&rio/config.toml",
+                 "PYTHON": "/usr/bin/python3"},
+                tmp,
+            )
+        self.assertIn("/srv/dir&con|amp", texto)
+        self.assertIn("/home/usu&rio/config.toml", texto)
+        self.assertNotIn("__LIBDIR__", texto)
+        self.assertNotIn("__CONFIG__", texto)
+
+    def test_el_dry_run_no_escribe_nada(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, libdir, unit, config = self._dry_run(tmp)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(libdir.exists(),
+                             "el dry-run no puede crear el directorio de codigo")
+            self.assertFalse(unit.exists(),
+                             "el dry-run no puede crear la unidad")
+            self.assertFalse(config.exists(),
+                             "el dry-run no puede tocar la configuracion")
+            salida = proc.stdout
+        self.assertIn(str(libdir), salida)
+        self.assertIn(str(config), salida)
+        self.assertNotIn("__LIBDIR__", salida)
+        self.assertNotIn("__CONFIG__", salida)
+
+    def test_el_comando_lanzado_usa_el_codigo_instalado(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, libdir, unit, config = self._dry_run(tmp)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            salida = proc.stdout
+        self.assertIn(f'PYTHONPATH="{libdir}"', salida)
+        self.assertIn(f'--config "{config}"', salida)
+        # El comando no puede arrancar el codigo del checkout.
+        self.assertNotIn(f'PYTHONPATH="{REPO}"', salida)
 
 
 class TestDashboardUnits(unittest.TestCase):

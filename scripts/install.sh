@@ -5,22 +5,31 @@
 # systemd (/etc/systemd/system, ~/.local/share/applications) y detecto el
 # interprete de Python y el usuario destino.
 #
-#   sudo ./scripts/install.sh [--udev]
+#   sudo ./scripts/install.sh [--udev] [--dry-run]
 #
-# --udev  Ademas instala la regla udev para poder usar el dispositivo sin
-#         root (el servicio sigue usando root, asi que es opcional).
+# --udev     Ademas instala la regla udev para poder usar el dispositivo sin
+#            root (el servicio sigue usando root, asi que es opcional).
+# --dry-run  Muestra lo que se haria y no escribe nada. No necesita root.
+#
+# El codigo del servicio se instala en una ruta de root (LCD_TUF_LIBDIR, por
+# defecto /usr/lib/lcd-tuf) y la configuracion sigue en el home del usuario
+# (LCD_TUF_CONFIG, por defecto el config.toml del repositorio).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UNIT=/etc/systemd/system/lcd-tuf.service
-UDEV_RULE=/etc/udev/rules.d/70-lcd-tuf.rules
+UNIT="${LCD_TUF_UNIT:-/etc/systemd/system/lcd-tuf.service}"
+UDEV_RULE="${LCD_TUF_UDEV_RULE:-/etc/udev/rules.d/70-lcd-tuf.rules}"
+LIBDIR="${LCD_TUF_LIBDIR:-/usr/lib/lcd-tuf}"
+CONFIG="${LCD_TUF_CONFIG:-$REPO/config.toml}"
 INSTALL_UDEV=0
+DRY_RUN=0
 
 for arg in "$@"; do
     case "$arg" in
         --udev) INSTALL_UDEV=1 ;;
+        --dry-run) DRY_RUN=1 ;;
         -h|--help)
-            sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -30,12 +39,13 @@ for arg in "$@"; do
     esac
 done
 
-if [[ $EUID -ne 0 ]]; then
+# El modo dry-run no escribe nada, asi que no necesita root.
+if [[ $DRY_RUN -eq 0 && $EUID -ne 0 ]]; then
     echo "Este script necesita root: sudo $0" >&2
     exit 1
 fi
 
-if ! command -v systemctl >/dev/null 2>&1; then
+if [[ $DRY_RUN -eq 0 ]] && ! command -v systemctl >/dev/null 2>&1; then
     echo "Este sistema no usa systemd: instala el servicio a mano o usa" >&2
     echo "  ./lcd-tuf daemon en primer plano." >&2
     exit 1
@@ -54,14 +64,22 @@ if [[ -z "$RUN_USER" ]]; then
     RUN_USER="$(logname 2>/dev/null || true)"
 fi
 if [[ -z "$RUN_USER" || "$RUN_USER" == "root" ]]; then
-    echo "No se pudo saber que usuario usa el servicio." >&2
-    echo "Ejecuta el script con sudo desde la sesion de ese usuario." >&2
-    exit 1
+    if [[ $DRY_RUN -eq 1 ]]; then
+        RUN_USER="$(id -un)"
+    else
+        echo "No se pudo saber que usuario usa el servicio." >&2
+        echo "Ejecuta el script con sudo desde la sesion de ese usuario." >&2
+        exit 1
+    fi
 fi
-TARGET_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+TARGET_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6 || true)"
 if [[ -z "$TARGET_HOME" ]]; then
-    echo "No se pudo localizar el home de $RUN_USER" >&2
-    exit 1
+    if [[ $DRY_RUN -eq 1 ]]; then
+        TARGET_HOME="$HOME"
+    else
+        echo "No se pudo localizar el home de $RUN_USER" >&2
+        exit 1
+    fi
 fi
 
 # ----------------------------------------------------------------------
@@ -90,15 +108,17 @@ check_python_module() {
     fi
 }
 
-echo "Comprobando dependencias (no se instala nada):"
-check_python_module PIL "Pillow (dashboard y conversion)"
-check_python_module tomlkit "tomlkit (opcional, conserva comentarios)"
-check_python_module gi "PyGObject (solo para la GUI)"
-if command -v ffmpeg >/dev/null 2>&1; then
-    echo "  OK     ffmpeg"
-else
-    deps_missing=1
-    echo "  FALTA  ffmpeg (Pillow hace de respaldo)"
+if [[ $DRY_RUN -eq 0 ]]; then
+    echo "Comprobando dependencias (no se instala nada):"
+    check_python_module PIL "Pillow (dashboard y conversion)"
+    check_python_module tomlkit "tomlkit (opcional, conserva comentarios)"
+    check_python_module gi "PyGObject (solo para la GUI)"
+    if command -v ffmpeg >/dev/null 2>&1; then
+        echo "  OK     ffmpeg"
+    else
+        deps_missing=1
+        echo "  FALTA  ffmpeg (Pillow hace de respaldo)"
+    fi
 fi
 
 if [[ $deps_missing -ne 0 ]]; then
@@ -123,20 +143,112 @@ if [[ $deps_missing -ne 0 ]]; then
 fi
 
 # ----------------------------------------------------------------------
+# Rutas de la instalacion
+# ----------------------------------------------------------------------
+BIN_DIR="$TARGET_HOME/.local/bin"
+WRAPPER="$BIN_DIR/lcd-tuf"
+DESKTOP_DIR="$TARGET_HOME/.local/share/applications"
+DESKTOP="$DESKTOP_DIR/lcd-tuf.desktop"
+
+# Plantilla del comando del usuario. Se renderiza con render-template.py
+# (igual que la unidad y el .desktop) para que una ruta con & o | no rompa
+# el fichero generado.
+WRAPPER_TEMPLATE_TEXT="$(cat <<'WRAPPER_EOF'
+#!/usr/bin/env bash
+# Generado por scripts/install.sh: lanza el codigo instalado en __LIBDIR__.
+# El codigo es de root; la configuracion sigue en el home del usuario.
+export PYTHONPATH="__LIBDIR__"
+exec "__PYTHON__" -m lcdtuf --config "__CONFIG__" "$@"
+WRAPPER_EOF
+)"
+
+# ----------------------------------------------------------------------
+# Renderizado de plantillas
+# ----------------------------------------------------------------------
+# render_plantilla PLANTILLA CLAVE=VALOR ...
+# La plantilla "-" se lee de la entrada estandar. Imprime por stdout.
+render_plantilla() {
+    "$PYTHON_BIN" -c '
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location(
+    "render_template", sys.argv[1])
+modulo = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(modulo)
+argumentos = sys.argv[2:]
+if argumentos[0] == "-":
+    texto = sys.stdin.read()
+else:
+    with open(argumentos[0], encoding="utf-8") as fh:
+        texto = fh.read()
+valores = {}
+for par in argumentos[1:]:
+    clave, _, valor = par.partition("=")
+    valores[clave] = valor
+sys.stdout.write(modulo.render(texto, valores))
+' "$REPO/scripts/render-template.py" "$@"
+}
+
+# ----------------------------------------------------------------------
+# Modo dry-run: se enseña lo que se haria y no se escribe nada
+# ----------------------------------------------------------------------
+if [[ $DRY_RUN -eq 1 ]]; then
+    echo "== Dry-run: no se escribe nada =="
+    echo
+    echo "-- Rutas --"
+    echo "  Codigo instalado:  $LIBDIR"
+    echo "  Configuracion:     $CONFIG"
+    echo "  Unidad systemd:    $UNIT"
+    echo "  Comando:           $WRAPPER"
+    echo "  Lanzador de menu:  $DESKTOP"
+    echo "  Regla udev:        $UDEV_RULE"
+    echo "  Usuario destino:   $RUN_USER"
+    echo
+    echo "-- Unidad systemd --"
+    render_plantilla "$REPO/systemd/lcd-tuf.service" \
+        LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG"
+    echo
+    echo "-- Comando $WRAPPER --"
+    printf '%s\n' "$WRAPPER_TEMPLATE_TEXT" \
+        | render_plantilla - LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" \
+              CONFIG="$CONFIG"
+    echo
+    echo "-- Lanzador de menu --"
+    render_plantilla "$REPO/scripts/lcd-tuf.desktop" BIN="$BIN_DIR"
+    exit 0
+fi
+
+# ----------------------------------------------------------------------
 # Configuracion para esta maquina
 # ----------------------------------------------------------------------
 # `init` solo rellena lo que falte (por ejemplo, si la imagen por defecto
 # no existe). No escribe el usuario en el TOML: el daemon lo deduce del
 # propietario del fichero, y asi el repositorio sigue siendo portable.
-echo "Preparando la configuracion"
-PYTHONPATH="$REPO" "$PYTHON_BIN" -m lcdtuf --config "$REPO/config.toml" init || true
+# OJO: el codigo del repositorio no se ejecuta como root, sino como el
+# usuario del servicio.
+echo "Preparando la configuracion como $RUN_USER"
+su -s /bin/sh -c "PYTHONPATH=\"$REPO\" \"$PYTHON_BIN\" -m lcdtuf --config \"$CONFIG\" init" \
+    "$RUN_USER" || true
+
+# ----------------------------------------------------------------------
+# Codigo instalado (propiedad de root)
+# ----------------------------------------------------------------------
+# El servicio corre como root (necesita /dev/hidraw*), asi que el codigo no
+# puede vivir en un directorio que pueda escribir un usuario: si no, escribir
+# un .py ahi es ejecucion de codigo como root en el siguiente reinicio.
+echo "Instalando el codigo en $LIBDIR"
+install -d -m 755 -o root -g root "$LIBDIR"
+install -d -m 755 -o root -g root "$LIBDIR/lcdtuf"
+install -m 644 -o root -g root "$REPO"/lcdtuf/*.py "$LIBDIR/lcdtuf/"
 
 # ----------------------------------------------------------------------
 # Unidad systemd
 # ----------------------------------------------------------------------
 echo "Instalando el servicio systemd en $UNIT"
-sed -e "s|__REPO__|$REPO|g" -e "s|__PYTHON__|$PYTHON_BIN|g" \
-    "$REPO/systemd/lcd-tuf.service" > "$UNIT"
+"$PYTHON_BIN" "$REPO/scripts/render-template.py" \
+    "$REPO/systemd/lcd-tuf.service" "$UNIT" \
+    LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG"
 chmod 644 "$UNIT"
 
 systemctl daemon-reload
@@ -148,44 +260,26 @@ systemctl restart lcd-tuf.service
 # ----------------------------------------------------------------------
 # Comando en el PATH del usuario
 # ----------------------------------------------------------------------
-BIN_DIR="$TARGET_HOME/.local/bin"
 mkdir -p "$BIN_DIR"
-WRAPPER="$BIN_DIR/lcd-tuf"
 
-# Si ya hay un enlace simbolico al lanzador del repositorio se respeta (es la
-# forma recomendada de usarlo). OJO: hay que borrar el destino antes de
-# escribir, o la redireccion seguiria el enlace y machacaria el lanzador del
-# repositorio.
-use_symlink=0
-if [[ -L "$WRAPPER" ]]; then
-    actual="$(readlink -f "$WRAPPER" 2>/dev/null || true)"
-    if [[ "$actual" == "$REPO/lcd-tuf" ]]; then
-        use_symlink=1
-    fi
-fi
+# OJO: hay que borrar el destino antes de escribir, o la redireccion
+# seguiria un enlace simbolico y machacaria el lanzador del repositorio.
 rm -f "$WRAPPER"
-if [[ $use_symlink -eq 1 ]]; then
-    ln -s "$REPO/lcd-tuf" "$WRAPPER"
-    echo "El comando $WRAPPER apunta al lanzador del repositorio"
-else
-    cat > "$WRAPPER" <<'WRAPPER_EOF'
-#!/usr/bin/env bash
-# Generado por scripts/install.sh: lanza lcd-tuf con el interprete detectado.
-cd "__REPO__" || exit 1
-exec "__PYTHON__" -m lcdtuf "$@"
-WRAPPER_EOF
-    sed -i -e "s|__REPO__|$REPO|g" -e "s|__PYTHON__|$PYTHON_BIN|g" "$WRAPPER"
-    chmod 755 "$WRAPPER"
-fi
+WRAPPER_TEMPLATE="$(mktemp "${TMPDIR:-/tmp}/lcd-tuf-wrapper.XXXXXX")"
+trap 'rm -f "$WRAPPER_TEMPLATE"' EXIT
+printf '%s\n' "$WRAPPER_TEMPLATE_TEXT" > "$WRAPPER_TEMPLATE"
+"$PYTHON_BIN" "$REPO/scripts/render-template.py" \
+    "$WRAPPER_TEMPLATE" "$WRAPPER" \
+    LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG"
+chmod 755 "$WRAPPER"
 
 # ----------------------------------------------------------------------
 # Acceso desde el menu
 # ----------------------------------------------------------------------
-mkdir -p "$TARGET_HOME/.local/share/applications"
-DESKTOP="$TARGET_HOME/.local/share/applications/lcd-tuf.desktop"
+mkdir -p "$DESKTOP_DIR"
 rm -f "$DESKTOP"
-sed -e "s|__REPO__|$REPO|g" -e "s|__BIN__|$BIN_DIR|g" \
-    "$REPO/scripts/lcd-tuf.desktop" > "$DESKTOP"
+"$PYTHON_BIN" "$REPO/scripts/render-template.py" \
+    "$REPO/scripts/lcd-tuf.desktop" "$DESKTOP" BIN="$BIN_DIR"
 chmod 755 "$DESKTOP"
 
 # ----------------------------------------------------------------------

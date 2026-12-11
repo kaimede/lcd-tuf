@@ -4,14 +4,14 @@ After=multi-user.target
 
 [Service]
 Type=simple
-WorkingDirectory=__REPO__
-ExecStart=__PYTHON__ -m lcdtuf --config __REPO__/config.toml daemon
+# El codigo se instala en una ruta de root (__LIBDIR__) y la configuracion
+# sigue en el home del usuario (__CONFIG__): el codigo no puede ser del
+# usuario, la configuracion si.
+WorkingDirectory="__LIBDIR__"
+ExecStart=__PYTHON__ -m lcdtuf --config "__CONFIG__" daemon
 Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONPATH=__REPO__
+Environment="PYTHONPATH=__LIBDIR__"
 Restart=always
 RestartSec=3
 RuntimeDirectory=lcd-tuf
 RuntimeDirectoryMode=0755
-
-[Install]
-WantedBy=multi-user.target

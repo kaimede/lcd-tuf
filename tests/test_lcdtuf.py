@@ -912,6 +912,13 @@ class TestInstalador(unittest.TestCase):
         self.assertIn("ProtectHome", unit)
         self.assertIn("DevicePolicy=closed", unit)
 
+    def test_el_desinstalador_borra_el_codigo_instalado(self):
+        """Si no, desinstalar deja codigo de root en el sistema."""
+        uninstall = (REPO / "scripts" / "uninstall.sh").read_text(
+            encoding="utf-8")
+        self.assertIn("LCD_TUF_LIBDIR", uninstall)
+        self.assertIn('rm -rf "$LIBDIR"', uninstall)
+
     def test_el_dry_run_no_escribe_nada(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc, libdir, unit, config = self._dry_run(tmp)

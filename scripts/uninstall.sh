@@ -6,8 +6,10 @@
 # --udev  Tambien borra la regla udev que instala install.sh --udev.
 set -euo pipefail
 
-UNIT=/etc/systemd/system/lcd-tuf.service
-UDEV_RULE=/etc/udev/rules.d/70-lcd-tuf.rules
+UNIT="${LCD_TUF_UNIT:-/etc/systemd/system/lcd-tuf.service}"
+UDEV_RULE="${LCD_TUF_UDEV_RULE:-/etc/udev/rules.d/70-lcd-tuf.rules}"
+# El codigo instalado por install.sh (propiedad de root).
+LIBDIR="${LCD_TUF_LIBDIR:-/usr/lib/lcd-tuf}"
 REMOVE_UDEV=0
 
 for arg in "$@"; do
@@ -44,6 +46,12 @@ fi
 systemctl disable --now lcd-tuf.service || true
 rm -f "$UNIT"
 systemctl daemon-reload
+# El codigo instalado en la ruta de root tambien se borra: si se queda,
+# es codigo de root que ya no sirve para nada.
+if [[ -d "$LIBDIR" ]]; then
+    rm -rf "$LIBDIR"
+    echo "Codigo instalado eliminado: $LIBDIR"
+fi
 rm -f "$TARGET_HOME/.local/share/applications/lcd-tuf.desktop"
 rm -f "$TARGET_HOME/.local/bin/lcd-tuf"
 rm -f /usr/share/icons/hicolor/scalable/apps/lcd-tuf.svg

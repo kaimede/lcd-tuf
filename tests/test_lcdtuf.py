@@ -670,6 +670,46 @@ class TestPortabilidad(unittest.TestCase):
             else:
                 self.assertEqual(daemon.runtime_dir, Path("/tmp/atacado"))
 
+    def test_read_exact_no_devuelve_una_lectura_parcial(self):
+        """Con 2 de 16 bytes, no puede devolver: tiene que esperar."""
+        import os
+
+        from lcdtuf import protocol
+
+        r, w = os.pipe()
+        try:
+            os.write(w, b"\x08\x81")
+            with self.assertRaises(TimeoutError):
+                protocol.read_exact(r, 16, timeout=0.3)
+        finally:
+            os.close(r)
+            os.close(w)
+
+    def test_read_exact_reune_los_bytes_por_partes(self):
+        import os
+        import threading
+        import time
+
+        from lcdtuf import protocol
+
+        r, w = os.pipe()
+        try:
+            os.write(w, b"\x08\x81")
+
+            def escribir():
+                time.sleep(0.05)
+                os.write(w, b"\x00" * 14)
+
+            hilo = threading.Thread(target=escribir)
+            hilo.start()
+            datos = protocol.read_exact(r, 16, timeout=3.0)
+            hilo.join()
+            self.assertEqual(len(datos), 16)
+            self.assertEqual(datos[:2], b"\x08\x81")
+        finally:
+            os.close(r)
+            os.close(w)
+
     def test_init_rellena_lo_que_falta(self):
         import argparse
 

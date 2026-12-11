@@ -159,7 +159,7 @@ reload_check_interval_ms = 500
 socket_path = "/run/lcd-tuf/control.sock"
 preview_path = "/run/lcd-tuf/preview.png"
 runtime_dir = "/run/lcd-tuf"
-control_user = "luis"
+control_user = ""
 ```
 
 Semantica:
@@ -174,7 +174,10 @@ Semantica:
   reenvia el paquete de sesion con el byte 4 actualizado, sin tocar el
   contenido que se esta mostrando
 - `refresh.interval_ms = 0` significa bucle continuo sin pausa
-- `daemon.control_user` decide quien puede hablar con el socket de control
+- `daemon.control_user` decide quien puede hablar con el socket de control.
+  Si se deja vacio, el daemon deduce el usuario del propietario del propio
+  `config.toml` (asi el mismo repositorio sirve en cualquier maquina); si
+  tampoco hay un usuario util, el socket queda accesible para cualquiera
 
 El daemon **reloada solo** el TOML (comprobando cada
 `refresh.reload_check_interval_ms`) y aplica en caliente los cambios de

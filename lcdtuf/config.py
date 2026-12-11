@@ -58,6 +58,39 @@ DEFAULTS: dict = {
 
 MODES = ("image", "gif", "temps", "overlay")
 
+# Claves que el daemon acepta. Lo que llega por el socket de control se
+# valida contra esta lista: si no, un cliente podria escribir secciones
+# nuevas en el TOML (inyeccion de tablas) o tocar claves que nadie espera.
+KNOWN_SECTIONS: dict[str, tuple[str, ...]] = {
+    "basedir": (),
+    "device": ("vendor_id", "product_id", "interface_init", "interface_bulk"),
+    "source": ("path", "rotate_degrees"),
+    "display": ("mode", "interval_ms", "refresh_interval_ms", "overlay_temps",
+                "raw", "brightness"),
+    "dashboard": ("time_format", "temperature_unit"),
+    "refresh": ("ack_timeout_ms", "retry_delay_ms",
+                "reload_check_interval_ms"),
+    "daemon": ("socket_path", "preview_path", "runtime_dir", "control_user"),
+    "logging": ("level", "color"),
+}
+
+
+def validate_config_keys(payload: dict) -> list[str]:
+    """Comprueba que el payload solo trae secciones y claves conocidas."""
+    problems: list[str] = []
+    if not isinstance(payload, dict):
+        return ["La configuracion recibida no es un diccionario"]
+    for section, value in payload.items():
+        if section not in KNOWN_SECTIONS:
+            problems.append(f"Seccion desconocida: {section}")
+            continue
+        if not isinstance(value, dict):
+            continue
+        for key in value:
+            if key not in KNOWN_SECTIONS[section]:
+                problems.append(f"Clave desconocida en [{section}]: {key}")
+    return problems
+
 
 def _deep_merge(base: dict, override: dict) -> dict:
     merged = dict(base)
@@ -132,29 +165,51 @@ def _fmt_scalar(value) -> str:
         return str(value)
     if isinstance(value, float):
         return repr(value)
-    text = str(value)
-    text = text.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{text}"'
+    return _fmt_string(str(value))
 
 
-def _emit_table(data: dict, prefix: str, lines: list[str]) -> None:
+def _fmt_string(text: str) -> str:
+    """Cadena TOML entre comillas, con los saltos de linea escapados.
+
+    Sin escapar, una cadena con "\\n" inyecta cabeceras de tabla en el
+    fichero y deja el TOML corrupto.
+    """
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r")
+    escaped = escaped.replace("\t", "\\t")
+    return f'"{escaped}"'
+
+
+def _fmt_key(key: str) -> str:
+    """Clave TOML: sin comillas si es simple, entre comillas si no.
+
+    Una clave con un punto crea una tabla anidada y una con un salto de
+    linea rompe el fichero: por eso se entrecomilla todo lo que no sea
+    [A-Za-z0-9_-].
+    """
+    text = str(key)
+    if text and all(c.isascii() and (c.isalnum() or c in "-_") for c in text):
+        return text
+    return _fmt_string(text)
+
+
+def _emit_table(data: dict, prefix: list[str], lines: list[str]) -> None:
     scalars = {k: v for k, v in data.items() if not isinstance(v, dict)}
     tables = {k: v for k, v in data.items() if isinstance(v, dict)}
     if prefix:
-        lines.append(f"[{prefix}]")
+        lines.append("[" + ".".join(_fmt_key(p) for p in prefix) + "]")
     for key, value in scalars.items():
-        lines.append(f"{key} = {_fmt_scalar(value)}")
+        lines.append(f"{_fmt_key(key)} = {_fmt_scalar(value)}")
     if scalars:
         lines.append("")
     for key, value in tables.items():
-        name = f"{prefix}.{key}" if prefix else key
-        _emit_table(value, name, lines)
+        _emit_table(value, prefix + [key], lines)
 
 
 def dumps_toml(data: dict) -> str:
     """Serializa un dict plano de tablas a TOML (subconjunto soportado)."""
     lines: list[str] = []
-    _emit_table(data, "", lines)
+    _emit_table(data, [], lines)
     return "\n".join(lines).rstrip() + "\n"
 
 

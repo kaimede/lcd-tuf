@@ -397,6 +397,12 @@ class LcdDaemon:
 
     def _apply(self, payload: dict) -> dict:
         with self._config_lock:
+            # Primero se validan las claves: el socket acepta un
+            # diccionario arbitrario y una clave desconocida puede inyectar
+            # tablas nuevas en el TOML.
+            key_problems = config_mod.validate_config_keys(payload)
+            if key_problems:
+                return {"ok": False, "error": "; ".join(key_problems)}
             merged = config_mod._deep_merge(self.config, payload)
             problems = config_mod.validate_config(merged)
             if problems:

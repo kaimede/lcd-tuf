@@ -442,6 +442,58 @@ class TestPortabilidad(unittest.TestCase):
             finally:
                 daemon.stop()
 
+    def test_el_respaldo_toml_no_inyecta_tablas(self):
+        import tomllib
+
+        texto = config_mod.dumps_toml({
+            "daemon": {"socket_path": "/tmp/x.sock"},
+            "y\n[daemon": {"socket_path": "/tmp/atacado.sock"},
+            "clave.con.punto": 1,
+        })
+        datos = tomllib.loads(texto)
+        self.assertEqual(datos["daemon"]["socket_path"], "/tmp/x.sock")
+        # La clave con salto de linea se queda dentro de su tabla.
+        self.assertIn("y\n[daemon", datos)
+        self.assertEqual(datos["y\n[daemon"]["socket_path"],
+                         "/tmp/atacado.sock")
+        # Una clave con punto es una clave, no una tabla anidada.
+        self.assertEqual(datos["clave.con.punto"], 1)
+
+    def test_las_claves_desconocidas_se_rechazan(self):
+        problemas = config_mod.validate_config_keys({
+            "display": {"mode": "image", "brightness": 50},
+        })
+        self.assertEqual(problemas, [])
+        problemas = config_mod.validate_config_keys({
+            "inventada": {"x": 1},
+            "display": {"clave_inventada": 2},
+        })
+        self.assertEqual(len(problemas), 2)
+
+    def test_apply_rechaza_claves_desconocidas(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text('[display]\nmode = "image"\n',
+                                   encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            respuesta = daemon._apply({
+                "daemon": {"socket_path": "/tmp/atacado.sock"},
+                "inventada": {"x": 1},
+            })
+            self.assertFalse(respuesta["ok"])
+            self.assertIn("Seccion desconocida", respuesta["error"])
+            # El TOML en disco no se toca.
+            self.assertNotIn("atacado", config_path.read_text(encoding="utf-8"))
+
     def test_init_rellena_lo_que_falta(self):
         import argparse
 

@@ -75,6 +75,25 @@ KNOWN_SECTIONS: dict[str, tuple[str, ...]] = {
 }
 
 
+def diff_config(old: dict, new: dict) -> dict:
+    """Subconjunto de `new` con las claves cuyo valor ha cambiado.
+
+    Se usa para enviar al daemon (o guardar en el TOML) solo lo que el
+    usuario ha tocado. Enviar la configuracion entera pierde las
+    ediciones que se hicieron a mano en el TOML.
+    """
+    result: dict = {}
+    for key, value in new.items():
+        before = old.get(key)
+        if isinstance(value, dict) and isinstance(before, dict):
+            sub = diff_config(before, value)
+            if sub:
+                result[key] = sub
+        elif key not in old or value != before:
+            result[key] = value
+    return result
+
+
 def validate_config_keys(payload: dict) -> list[str]:
     """Comprueba que el payload solo trae secciones y claves conocidas."""
     problems: list[str] = []

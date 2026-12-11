@@ -288,6 +288,15 @@ class LcdWindow(Adw.ApplicationWindow):
         # imagen en el selector (esa si es absoluta).
         return payload
 
+    def _changed_payload(self) -> dict:
+        """Solo las claves que el usuario ha cambiado.
+
+        Enviar la configuracion entera pisaria las ediciones que el
+        usuario hizo a mano en el TOML mientras la ventana estaba
+        abierta.
+        """
+        return config_mod.diff_config(self.config, self._build_payload())
+
     # ------------------------------------------------------------------
     # Acciones
     # ------------------------------------------------------------------
@@ -333,23 +342,35 @@ class LcdWindow(Adw.ApplicationWindow):
         if problems:
             self._show_error("; ".join(problems))
             return
-        self.config = payload
+        # Al daemon solo viajan las claves tocadas: las demas se quedan
+        # como el usuario las dejo en el TOML.
+        cambios = self._changed_payload()
+        if not cambios:
+            self._toast("No hay cambios que aplicar")
+            return
         if self.daemon_online:
             try:
-                response = self.client.request({"cmd": "apply", "config": payload})
+                response = self.client.request({"cmd": "apply", "config": cambios})
             except DaemonUnavailable:
                 self.daemon_online = False
                 response = {"ok": False, "error": "El daemon se desconecto"}
             if not response.get("ok"):
                 self._show_error(response.get("error", "Error desconocido"))
                 return
+            self.config = config_mod._deep_merge(self.config, cambios)
             self._toast("Cambios aplicados al LCD")
         else:
             try:
-                config_mod.save_config(self.config_path, payload)
+                actual = config_mod.load_config(self.config_path)
+            except (OSError, ValueError):
+                actual = self.config
+            merged = config_mod._deep_merge(actual, cambios)
+            try:
+                config_mod.save_config(self.config_path, merged)
             except OSError as exc:
                 self._show_error(f"No se pudo guardar: {exc}")
                 return
+            self.config = merged
             self._toast("Guardado. El daemon esta detenido: no se envia nada.")
         self._render_local_preview()
 

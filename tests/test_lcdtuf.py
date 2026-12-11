@@ -560,8 +560,12 @@ class TestPortabilidad(unittest.TestCase):
                     cliente.settimeout(10.0)
                     cliente.connect(str(socket_path))
                     # Mas de 1 MB sin salto de linea.
-                    cliente.sendall(b'{"cmd": "ping", "x": "' +
-                                    b"a" * 1_100_000)
+                    try:
+                        cliente.sendall(b'{"cmd": "ping", "x": "' +
+                                        b"a" * 1_100_000)
+                    except (BrokenPipeError, ConnectionResetError):
+                        # El daemon ya rechazo y cerro: es lo esperado.
+                        pass
                     datos = b""
                     while b"\n" not in datos:
                         trozo = cliente.recv(4096)
@@ -669,6 +673,37 @@ class TestPortabilidad(unittest.TestCase):
                                  Path(daemon_mod.DEFAULT_RUNTIME_DIR))
             else:
                 self.assertEqual(daemon.runtime_dir, Path("/tmp/atacado"))
+
+    def test_apply_parcial_no_pisa_las_ediciones_manuales(self):
+        """El apply solo debe tocar las claves que se le envian."""
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text(
+                '[display]\nmode = "image"\n'
+                '[dashboard]\ntemperature_unit = "celsius"\n',
+                encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            # El usuario edita el TOML a mano y el daemon recarga.
+            config_path.write_text(
+                '[display]\nmode = "image"\n'
+                '[dashboard]\ntemperature_unit = "fahrenheit"\n',
+                encoding="utf-8")
+            daemon._reload()
+            # La GUI (arrancada antes) envia solo lo que cambio.
+            respuesta = daemon._apply({"display": {"mode": "gif"}})
+            self.assertTrue(respuesta["ok"], respuesta.get("error"))
+            self.assertEqual(daemon.config["dashboard"]["temperature_unit"],
+                             "fahrenheit")
+            self.assertEqual(daemon.config["display"]["mode"], "gif")
 
     def test_read_exact_no_devuelve_una_lectura_parcial(self):
         """Con 2 de 16 bytes, no puede devolver: tiene que esperar."""

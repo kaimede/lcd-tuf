@@ -512,7 +512,13 @@ def legacy_main(argv: list[str] | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ValueError as exc:
+        # Un TOML que no parsea no es un fallo del programa: es un
+        # problema del fichero, y hay que decirlo sin traceback.
+        print(f"Error de configuracion: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

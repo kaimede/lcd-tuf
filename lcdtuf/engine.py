@@ -167,6 +167,13 @@ class DisplayEngine:
         out = self._tmpdir / "screen.jpg"
         if self.config["display"].get("raw"):
             data = source.read_bytes()
+            # En modo raw se envia el fichero tal cual: si no es un JPEG,
+            # el firmware no lo entiende y el fallo aparece mucho despues
+            # y en el panel, no en el daemon.
+            if not data.startswith(b"\xff\xd8\xff"):
+                raise ValueError(
+                    f"{source} no es un JPEG: no se puede enviar en modo raw")
+            imaging.check_jpeg_size(data)
             self._write_preview(source)
         else:
             # El frame enviado va rotado (para compensar el giro del panel);

@@ -912,6 +912,38 @@ class TestInstalador(unittest.TestCase):
         self.assertIn("ProtectHome", unit)
         self.assertIn("DevicePolicy=closed", unit)
 
+    def test_en_modo_raw_no_se_envia_un_fichero_que_no_es_jpeg(self):
+        from lcdtuf import engine as engine_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origen = Path(tmp) / "no-es-jpeg.png"
+            origen.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 100)
+            config = config_mod.default_config()
+            config["display"]["mode"] = "image"
+            config["display"]["raw"] = True
+            config["source"]["path"] = str(origen)
+            motor = engine_mod.DisplayEngine(config, None, None)
+            self.addCleanup(motor.close)
+            motor.prepare()
+            self.assertIsNotNone(motor.content_error)
+            self.assertIn("JPEG", motor.content_error)
+
+    def test_un_toml_invalido_no_revienta_la_cli(self):
+        from lcdtuf import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text("esto no es toml [[[", encoding="utf-8")
+            codigo = cli.main(["--config", str(config_path), "status"])
+            self.assertEqual(codigo, 2)
+
+    def test_el_instalador_comprueba_que_el_servicio_queda_activo(self):
+        """Si no, la instalacion dice "Listo" con el daemon caido."""
+        instalador = (REPO / "scripts" / "install.sh").read_text(
+            encoding="utf-8")
+        self.assertIn("systemctl is-active", instalador)
+        self.assertIn("journalctl -u lcd-tuf.service", instalador)
+
     def test_el_desinstalador_borra_el_codigo_instalado(self):
         """Si no, desinstalar deja codigo de root en el sistema."""
         uninstall = (REPO / "scripts" / "uninstall.sh").read_text(

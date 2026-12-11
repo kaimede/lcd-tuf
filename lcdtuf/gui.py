@@ -645,6 +645,14 @@ def run_gui(config_path: Path | str | None = None) -> int:
         from .cli import find_config
 
         config_path = find_config()
+    try:
+        # Un TOML que no parsea no debe dejar la ventana sin abrir con un
+        # traceback: se dice que pasa y donde.
+        config_mod.load_config(Path(config_path))
+    except ValueError as exc:
+        print(f"Error de configuracion: {exc}", file=sys.stderr)
+        print(f"Revisa el fichero {config_path}", file=sys.stderr)
+        return 2
     app = LcdApplication(Path(config_path))
     return app.run([sys.argv[0]])
 

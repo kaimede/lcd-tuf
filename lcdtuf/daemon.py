@@ -73,10 +73,8 @@ class LcdDaemon:
         self.config_path = Path(config_path) if config_path else None
         self.log = logger
         daemon_cfg = config.get("daemon", {})
-        self.runtime_dir = Path(runtime_dir or daemon_cfg.get("runtime_dir")
-                                or DEFAULT_RUNTIME_DIR)
-        self.socket_path = Path(socket_path or daemon_cfg.get("socket_path")
-                                or self.runtime_dir / "control.sock")
+        self.runtime_dir = self._safe_runtime_dir(runtime_dir, daemon_cfg)
+        self.socket_path = self._safe_socket_path(socket_path, daemon_cfg)
         self._preview_override = Path(preview_path) if preview_path else None
         self.preview_path = self._safe_preview_path()
         self.engine = DisplayEngine(config, self.config_path, self.preview_path,
@@ -260,6 +258,46 @@ class LcdDaemon:
             return pwd.getpwuid(uid).pw_name
         except (ImportError, KeyError, OSError):
             return ""
+
+    def _safe_runtime_dir(self, runtime_dir, daemon_cfg) -> Path:
+        """Elige el directorio de trabajo del daemon.
+
+        El runtime_dir viene del TOML, que puede escribir un usuario sin
+        privilegios. Si el daemon corre como root, solo se acepta un
+        directorio bajo /run: el root no debe crear directorios donde le
+        digan.
+        """
+        elegido = runtime_dir or daemon_cfg.get("runtime_dir")
+        if not elegido:
+            return Path(DEFAULT_RUNTIME_DIR)
+        candidato = Path(elegido)
+        if os.geteuid() == 0:
+            try:
+                resuelto = candidato.resolve()
+            except OSError:
+                resuelto = candidato
+            if not str(resuelto).startswith("/run/"):
+                self.log(f"runtime_dir fuera de /run ({resuelto}): se usa "
+                         f"{DEFAULT_RUNTIME_DIR}", "warn")
+                return Path(DEFAULT_RUNTIME_DIR)
+        return candidato
+
+    def _safe_socket_path(self, socket_path, daemon_cfg) -> Path:
+        """El socket vive dentro del runtime_dir, nunca fuera."""
+        elegido = socket_path or daemon_cfg.get("socket_path")
+        if not elegido:
+            return self.runtime_dir / "control.sock"
+        candidato = Path(elegido)
+        try:
+            resuelto = candidato.resolve()
+            base = self.runtime_dir.resolve()
+        except OSError:
+            return self.runtime_dir / "control.sock"
+        if resuelto != base and base not in resuelto.parents:
+            self.log(f"El socket fuera de {base}: se usa el del runtime_dir",
+                     "warn")
+            return self.runtime_dir / "control.sock"
+        return candidato
 
     def _safe_preview_path(self) -> Path:
         """Confirma que la vista previa se escribe dentro del runtime_dir.
@@ -468,6 +506,17 @@ class LcdDaemon:
             key_problems = config_mod.validate_config_keys(payload)
             if key_problems:
                 return {"ok": False, "error": "; ".join(key_problems)}
+            # Estas claves son de despliegue: el socket no puede mover el
+            # runtime_dir, el socket de control ni la vista previa.
+            daemon_payload = payload.get("daemon") or {}
+            if isinstance(daemon_payload, dict):
+                actual = self.config.get("daemon", {}) or {}
+                for clave in ("runtime_dir", "socket_path", "preview_path"):
+                    valor = daemon_payload.get(clave)
+                    if valor is not None and valor != actual.get(clave):
+                        return {"ok": False,
+                                "error": (f"daemon.{clave} es de despliegue y "
+                                          "no se puede cambiar desde el socket")}
             merged = config_mod._deep_merge(self.config, payload)
             problems = config_mod.validate_config(merged)
             if problems:

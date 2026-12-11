@@ -626,6 +626,50 @@ class TestPortabilidad(unittest.TestCase):
                 self.assertTrue(daemon._client_slots.acquire(blocking=False))
             self.assertFalse(daemon._client_slots.acquire(blocking=False))
 
+    def test_el_socket_no_puede_mover_el_runtime_dir(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text(
+                '[daemon]\nruntime_dir = "%s"\n' % (Path(tmp) / "run"),
+                encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=Path(tmp) / "run" / "control.sock",
+                runtime_dir=Path(tmp) / "run",
+                preview_path=Path(tmp) / "run" / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            respuesta = daemon._apply({
+                "daemon": {"runtime_dir": "/tmp/atacado"},
+            })
+            self.assertFalse(respuesta["ok"])
+            self.assertIn("despliegue", respuesta["error"])
+
+    def test_el_runtime_dir_fuera_de_run_no_se_usa(self):
+        import os
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = config_mod.default_config()
+            config["daemon"]["runtime_dir"] = "/tmp/atacado"
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=None,
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            if os.geteuid() == 0:
+                # Como root, solo se acepta un runtime_dir bajo /run.
+                self.assertEqual(daemon.runtime_dir,
+                                 Path(daemon_mod.DEFAULT_RUNTIME_DIR))
+            else:
+                self.assertEqual(daemon.runtime_dir, Path("/tmp/atacado"))
+
     def test_init_rellena_lo_que_falta(self):
         import argparse
 

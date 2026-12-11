@@ -516,7 +516,8 @@ class LcdDaemon:
             daemon_payload = payload.get("daemon") or {}
             if isinstance(daemon_payload, dict):
                 actual = self.config.get("daemon", {}) or {}
-                for clave in ("runtime_dir", "socket_path", "preview_path"):
+                for clave in ("runtime_dir", "socket_path", "preview_path",
+                              "control_user"):
                     valor = daemon_payload.get(clave)
                     if valor is not None and valor != actual.get(clave):
                         return {"ok": False,

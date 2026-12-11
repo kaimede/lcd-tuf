@@ -34,12 +34,18 @@ def main(argv: list[str]) -> int:
         key, _, value = par.partition("=")
         values[key] = value
     try:
-        with open(plantilla, encoding="utf-8") as fh:
-            text = fh.read()
+        if plantilla == "-":
+            text = sys.stdin.read()
+        else:
+            with open(plantilla, encoding="utf-8") as fh:
+                text = fh.read()
     except OSError as exc:
         print(f"No se pudo leer {plantilla}: {exc}", file=sys.stderr)
         return 1
     contenido = render(text, values)
+    if destino == "-":
+        sys.stdout.write(contenido)
+        return 0
     try:
         with open(destino, "w", encoding="utf-8") as fh:
             fh.write(contenido)

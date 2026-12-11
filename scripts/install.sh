@@ -165,29 +165,45 @@ WRAPPER_EOF
 # ----------------------------------------------------------------------
 # Renderizado de plantillas
 # ----------------------------------------------------------------------
-# render_plantilla PLANTILLA CLAVE=VALOR ...
-# La plantilla "-" se lee de la entrada estandar. Imprime por stdout.
-render_plantilla() {
-    "$PYTHON_BIN" -c '
-import importlib.util
-import sys
+# El repositorio es escribible por el usuario, asi que NINGUN fichero de
+# el se ejecuta como root: el renderizado se hace siempre como el usuario
+# del servicio y root solo copia el resultado a su destino.
+#
+# run_as_user ORDEN...
+run_as_user() {
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u "$RUN_USER" -- "$@"
+        return
+    fi
+    local linea=""
+    for par in "$@"; do
+        linea="$linea $(printf '%q' "$par")"
+    done
+    su -s /bin/sh -c "$linea" "$RUN_USER"
+}
 
-spec = importlib.util.spec_from_file_location(
-    "render_template", sys.argv[1])
-modulo = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(modulo)
-argumentos = sys.argv[2:]
-if argumentos[0] == "-":
-    texto = sys.stdin.read()
-else:
-    with open(argumentos[0], encoding="utf-8") as fh:
-        texto = fh.read()
-valores = {}
-for par in argumentos[1:]:
-    clave, _, valor = par.partition("=")
-    valores[clave] = valor
-sys.stdout.write(modulo.render(texto, valores))
-' "$REPO/scripts/render-template.py" "$@"
+# render_plantilla PLANTILLA DESTINO CLAVE=VALOR ...
+# El destino "-" escribe el resultado en la salida estandar.
+render_plantilla() {
+    local plantilla="$1" destino="$2"
+    shift 2
+    local argumentos=("$plantilla" "$destino")
+    for par in "$@"; do
+        argumentos+=("$par")
+    done
+    "$PYTHON_BIN" "$REPO/scripts/render-template.py" "${argumentos[@]}"
+}
+
+# render_plantilla_como_usuario PLANTILLA DESTINO CLAVE=VALOR ...
+render_plantilla_como_usuario() {
+    local plantilla="$1" destino="$2"
+    shift 2
+    local argumentos=("$plantilla" "$destino")
+    for par in "$@"; do
+        argumentos+=("$par")
+    done
+    run_as_user "$PYTHON_BIN" "$REPO/scripts/render-template.py" \
+        "${argumentos[@]}"
 }
 
 # ----------------------------------------------------------------------
@@ -206,16 +222,16 @@ if [[ $DRY_RUN -eq 1 ]]; then
     echo "  Usuario destino:   $RUN_USER"
     echo
     echo "-- Unidad systemd --"
-    render_plantilla "$REPO/systemd/lcd-tuf.service" \
+    render_plantilla "$REPO/systemd/lcd-tuf.service" - \
         LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG"
     echo
     echo "-- Comando $WRAPPER --"
     printf '%s\n' "$WRAPPER_TEMPLATE_TEXT" \
-        | render_plantilla - LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" \
+        | render_plantilla - - LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" \
               CONFIG="$CONFIG"
     echo
     echo "-- Lanzador de menu --"
-    render_plantilla "$REPO/scripts/lcd-tuf.desktop" BIN="$BIN_DIR"
+    render_plantilla "$REPO/scripts/lcd-tuf.desktop" - BIN="$BIN_DIR"
     exit 0
 fi
 
@@ -228,8 +244,8 @@ fi
 # OJO: el codigo del repositorio no se ejecuta como root, sino como el
 # usuario del servicio.
 echo "Preparando la configuracion como $RUN_USER"
-su -s /bin/sh -c "PYTHONPATH=\"$REPO\" \"$PYTHON_BIN\" -m lcdtuf --config \"$CONFIG\" init" \
-    "$RUN_USER" || true
+run_as_user env "PYTHONPATH=$REPO" "$PYTHON_BIN" -m lcdtuf \
+    --config "$CONFIG" init || true
 
 # ----------------------------------------------------------------------
 # Codigo instalado (propiedad de root)
@@ -246,10 +262,12 @@ install -m 644 -o root -g root "$REPO"/lcdtuf/*.py "$LIBDIR/lcdtuf/"
 # Unidad systemd
 # ----------------------------------------------------------------------
 echo "Instalando el servicio systemd en $UNIT"
-"$PYTHON_BIN" "$REPO/scripts/render-template.py" \
-    "$REPO/systemd/lcd-tuf.service" "$UNIT" \
+TMP_RENDER="$(run_as_user mktemp -d)"
+trap 'rm -rf "$TMP_RENDER"' EXIT
+render_plantilla_como_usuario "$REPO/systemd/lcd-tuf.service" \
+    "$TMP_RENDER/lcd-tuf.service" \
     LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG"
-chmod 644 "$UNIT"
+install -m 644 -o root -g root "$TMP_RENDER/lcd-tuf.service" "$UNIT"
 
 systemctl daemon-reload
 # enable + restart (no enable --now): si el servicio ya estaba corriendo se
@@ -282,22 +300,21 @@ mkdir -p "$BIN_DIR"
 # OJO: hay que borrar el destino antes de escribir, o la redireccion
 # seguiria un enlace simbolico y machacaria el lanzador del repositorio.
 rm -f "$WRAPPER"
-WRAPPER_TEMPLATE="$(mktemp "${TMPDIR:-/tmp}/lcd-tuf-wrapper.XXXXXX")"
-trap 'rm -f "$WRAPPER_TEMPLATE"' EXIT
-printf '%s\n' "$WRAPPER_TEMPLATE_TEXT" > "$WRAPPER_TEMPLATE"
-"$PYTHON_BIN" "$REPO/scripts/render-template.py" \
-    "$WRAPPER_TEMPLATE" "$WRAPPER" \
+printf '%s\n' "$WRAPPER_TEMPLATE_TEXT" > "$TMP_RENDER/wrapper.txt"
+chmod 644 "$TMP_RENDER/wrapper.txt"
+render_plantilla_como_usuario "$TMP_RENDER/wrapper.txt" \
+    "$TMP_RENDER/wrapper" \
     LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG"
-chmod 755 "$WRAPPER"
+install -m 755 "$TMP_RENDER/wrapper" "$WRAPPER"
 
 # ----------------------------------------------------------------------
 # Acceso desde el menu
 # ----------------------------------------------------------------------
 mkdir -p "$DESKTOP_DIR"
 rm -f "$DESKTOP"
-"$PYTHON_BIN" "$REPO/scripts/render-template.py" \
-    "$REPO/scripts/lcd-tuf.desktop" "$DESKTOP" BIN="$BIN_DIR"
-chmod 755 "$DESKTOP"
+render_plantilla_como_usuario "$REPO/scripts/lcd-tuf.desktop" \
+    "$TMP_RENDER/lcd-tuf.desktop" BIN="$BIN_DIR"
+install -m 755 "$TMP_RENDER/lcd-tuf.desktop" "$DESKTOP"
 
 # ----------------------------------------------------------------------
 # Icono

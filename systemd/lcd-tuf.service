@@ -27,3 +27,6 @@ ReadWritePaths=/run/lcd-tuf
 # DevicePolicy=closed tampoco se usa: el daemon necesita /dev/hidraw* y los
 # dispositivos de caracteres habituales de Python; cerrarlos deja el
 # servicio sin poder arrancar y aqui no hay forma de probarlo.
+
+[Install]
+WantedBy=multi-user.target

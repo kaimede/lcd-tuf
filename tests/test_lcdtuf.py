@@ -939,6 +939,71 @@ class TestInstalador(unittest.TestCase):
             codigo = cli.main(["--config", str(config_path), "status"])
             self.assertEqual(codigo, 2)
 
+    def test_la_unidad_se_puede_habilitar_en_el_arranque(self):
+        """Sin [Install], el servicio no arranca solo tras el arranque."""
+        unidad = (REPO / "systemd" / "lcd-tuf.service").read_text(
+            encoding="utf-8")
+        self.assertIn("[Install]", unidad)
+        self.assertIn("WantedBy=multi-user.target", unidad)
+
+    def test_el_instalador_no_ejecuta_codigo_del_repo_como_root(self):
+        """El repositorio es del usuario: root no debe ejecutar su codigo."""
+        instalador = (REPO / "scripts" / "install.sh").read_text(
+            encoding="utf-8")
+        # Ninguna llamada directa al renderizador fuera del dry-run.
+        self.assertNotIn('"$PYTHON_BIN" "$REPO/scripts/render-template.py" \\',
+                          instalador.replace("\\\n", " "))
+        # El renderizado y el init van como el usuario.
+        self.assertIn("render_plantilla_como_usuario", instalador)
+        self.assertIn("run_as_user", instalador)
+
+    def test_apply_rechaza_secciones_que_no_son_tablas(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text('[display]\nmode = "image"\n',
+                                   encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            respuesta = daemon._apply({"daemon": "x"})
+            self.assertFalse(respuesta["ok"])
+            self.assertIn("no es una tabla", respuesta["error"])
+            # El TOML en disco sigue siendo valido.
+            config_mod.load_config(config_path)
+
+    def test_el_respaldo_toml_no_sale_con_caracteres_de_control(self):
+        import tomllib
+
+        texto = config_mod.dumps_toml({"logging": {"level": "a\x07b\x1bc"}})
+        datos = tomllib.loads(texto)
+        self.assertEqual(datos["logging"]["level"], "a\x07b\x1bc")
+
+    def test_el_control_user_no_se_cambia_desde_el_socket(self):
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text('[daemon]\ncontrol_user = "alguien"\n',
+                                   encoding="utf-8")
+            config = config_mod.load_config(config_path)
+            daemon = daemon_mod.LcdDaemon(
+                config, config_path,
+                socket_path=Path(tmp) / "control.sock",
+                runtime_dir=Path(tmp),
+                preview_path=Path(tmp) / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            respuesta = daemon._apply({"daemon": {"control_user": "root"}})
+            self.assertFalse(respuesta["ok"])
+            self.assertIn("despliegue", respuesta["error"])
+
     def test_el_instalador_comprueba_que_el_servicio_queda_activo(self):
         """Si no, la instalacion dice "Listo" con el daemon caido."""
         instalador = (REPO / "scripts" / "install.sh").read_text(

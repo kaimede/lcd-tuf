@@ -61,6 +61,8 @@ MODES = ("image", "gif", "temps", "overlay")
 # Claves que el daemon acepta. Lo que llega por el socket de control se
 # valida contra esta lista: si no, un cliente podria escribir secciones
 # nuevas en el TOML (inyeccion de tablas) o tocar claves que nadie espera.
+TOP_LEVEL_SCALARS = ("basedir",)
+
 KNOWN_SECTIONS: dict[str, tuple[str, ...]] = {
     "basedir": (),
     "device": ("vendor_id", "product_id", "interface_init", "interface_bulk"),
@@ -114,10 +116,17 @@ def validate_config_keys(payload: dict) -> list[str]:
     if not isinstance(payload, dict):
         return ["La configuracion recibida no es un diccionario"]
     for section, value in payload.items():
+        if section in TOP_LEVEL_SCALARS:
+            if not isinstance(value, str):
+                problems.append(f"{section} debe ser un texto")
+            continue
         if section not in KNOWN_SECTIONS:
             problems.append(f"Seccion desconocida: {section}")
             continue
         if not isinstance(value, dict):
+            # Una seccion que no es una tabla no se puede fusionar: dejaria
+            # el TOML con una clave suelta en lugar de una tabla.
+            problems.append(f"La seccion [{section}] no es una tabla")
             continue
         for key in value:
             if key not in KNOWN_SECTIONS[section]:
@@ -205,12 +214,26 @@ def _fmt_string(text: str) -> str:
     """Cadena TOML entre comillas, con los saltos de linea escapados.
 
     Sin escapar, una cadena con "\\n" inyecta cabeceras de tabla en el
-    fichero y deja el TOML corrupto.
+    fichero y deja el TOML corrupto. Los demas caracteres de control se
+    escapan tambien: el parser los rechaza y el TOML se quedaria roto.
     """
-    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r")
-    escaped = escaped.replace("\t", "\\t")
-    return f'"{escaped}"'
+    salida: list[str] = []
+    for char in text:
+        if char == "\\":
+            salida.append("\\\\")
+        elif char == '"':
+            salida.append('\\"')
+        elif char == "\n":
+            salida.append("\\n")
+        elif char == "\r":
+            salida.append("\\r")
+        elif char == "\t":
+            salida.append("\\t")
+        elif ord(char) < 0x20 or ord(char) == 0x7F:
+            salida.append(f"\\u{ord(char):04x}")
+        else:
+            salida.append(char)
+    return '"' + "".join(salida) + '"'
 
 
 def _fmt_key(key: str) -> str:

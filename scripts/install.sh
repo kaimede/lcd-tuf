@@ -257,6 +257,23 @@ systemctl daemon-reload
 systemctl enable lcd-tuf.service
 systemctl restart lcd-tuf.service
 
+# El daemon puede morir nada mas arrancar (un TOML invalido, el
+# dispositivo que no esta): sin esta comprobacion, la instalacion
+# reportaria "Listo" con el servicio caido.
+servicio_activo=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if systemctl is-active --quiet lcd-tuf.service; then
+        servicio_activo=1
+        break
+    fi
+    sleep 1
+done
+if [[ $servicio_activo -eq 0 ]]; then
+    echo "El servicio lcd-tuf no ha quedado activo. Ultimas lineas del journal:" >&2
+    journalctl -u lcd-tuf.service -n 20 --no-pager >&2 || true
+    exit 1
+fi
+
 # ----------------------------------------------------------------------
 # Comando en el PATH del usuario
 # ----------------------------------------------------------------------

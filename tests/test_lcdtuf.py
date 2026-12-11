@@ -1390,3 +1390,377 @@ class TestCalidadYDelays(unittest.TestCase):
         self.assertEqual(pts, [0.0, None, 1.0])
         self.assertEqual(len(delays), len(pts))
         self.assertTrue(all(d is not None for d in delays))
+
+
+class TestClienteNoBloqueante(unittest.TestCase):
+    """El cliente se puede usar fuera del hilo principal (S14)."""
+
+    def test_la_ruta_del_socket_sale_de_la_configuracion(self):
+        from lcdtuf import client as client_mod
+
+        self.assertEqual(
+            client_mod.socket_path_from_config(
+                {"daemon": {"socket_path": "/run/otro.sock"}}),
+            "/run/otro.sock")
+        self.assertEqual(client_mod.socket_path_from_config({}),
+                         client_mod.DEFAULT_SOCKET_PATH)
+        self.assertEqual(client_mod.socket_path_from_config(
+            {"daemon": {"socket_path": ""}}),
+            client_mod.DEFAULT_SOCKET_PATH)
+
+    def test_el_cliente_se_recrea_si_cambia_el_socket(self):
+        from lcdtuf import client as client_mod
+
+        config = {"daemon": {"socket_path": "/run/a.sock"}}
+        primero = client_mod.client_for(config)
+        # Misma ruta: se reutiliza el cliente.
+        segundo = client_mod.client_for(config, primero)
+        self.assertIs(segundo, primero)
+        # Ruta nueva: hace falta un cliente nuevo.
+        otro = client_mod.client_for(
+            {"daemon": {"socket_path": "/run/b.sock"}}, primero)
+        self.assertIsNot(otro, primero)
+        self.assertEqual(otro.socket_path, "/run/b.sock")
+
+    def test_el_timeout_del_poll_es_corto(self):
+        from lcdtuf import client as client_mod
+
+        self.assertLessEqual(client_mod.STATUS_TIMEOUT, 3.0)
+        self.assertLess(client_mod.STATUS_TIMEOUT, 30.0)
+        self.assertGreater(client_mod.APPLY_TIMEOUT,
+                           client_mod.STATUS_TIMEOUT)
+
+    def test_una_respuesta_con_error_no_es_daemon_en_linea(self):
+        from lcdtuf import client as client_mod
+
+        self.assertTrue(client_mod.response_ok({"ok": True}))
+        self.assertFalse(client_mod.response_ok({"ok": False, "error": "boom"}))
+        self.assertFalse(client_mod.response_ok({}))
+        self.assertFalse(client_mod.response_ok(None))
+
+    def test_la_peticion_se_hace_en_otro_hilo(self):
+        import threading
+
+        from lcdtuf import client as client_mod
+
+        class ClienteLento:
+            def __init__(self):
+                self.empezado = threading.Event()
+                self.liberar = threading.Event()
+                self.terminado = threading.Event()
+                self.hilo = None
+                self.timeout = None
+                self.payload = None
+
+            def request(self, payload, timeout=None):
+                self.hilo = threading.get_ident()
+                self.timeout = timeout
+                self.payload = payload
+                self.empezado.set()
+                self.liberar.wait(5.0)
+                self.terminado.set()
+                return {"ok": True, "status": {"state": "enviando"}}
+
+        cliente = ClienteLento()
+        recibidas = []
+        hilo = client_mod.run_in_background(
+            cliente, {"cmd": "status"}, recibidas.append, timeout=2.0)
+        self.assertTrue(cliente.empezado.wait(2.0))
+        # La llamada no espera: el hilo principal sigue libre.
+        self.assertFalse(cliente.terminado.is_set())
+        self.assertNotEqual(cliente.hilo, threading.get_ident())
+        self.assertEqual(cliente.timeout, 2.0)
+        self.assertEqual(cliente.payload, {"cmd": "status"})
+        cliente.liberar.set()
+        hilo.join(5.0)
+        self.assertFalse(hilo.is_alive())
+        self.assertEqual(recibidas, [{"ok": True, "status": {"state": "enviando"}}])
+
+    def test_un_daemon_caido_entrega_none(self):
+        from lcdtuf import client as client_mod
+
+        class ClienteCaido:
+            def request(self, payload, timeout=None):
+                raise client_mod.DaemonUnavailable("no esta escuchando")
+
+        recibidas = []
+        hilo = client_mod.run_in_background(ClienteCaido(), {}, recibidas.append)
+        hilo.join(5.0)
+        self.assertEqual(recibidas, [None])
+
+
+class TestGuiSinBloqueo(unittest.TestCase):
+    """La GUI no bloquea el hilo de GTK (S14, D6, D7)."""
+
+    def setUp(self):
+        try:
+            from lcdtuf import gui
+        except Exception as exc:  # pragma: no cover - depende del entorno
+            self.skipTest(f"gi no disponible: {exc}")
+        self.gui = gui
+
+    # ------------------------------------------------------------------
+    # Doble de la ventana: los metodos reales se prueban sin pantalla.
+    # ------------------------------------------------------------------
+    class _VentanaFalsa:
+        def __init__(self, gui, client, config=None, source_path=None):
+            self.gui = gui
+            self.client = client
+            self.source_path = source_path
+            self.config = config if config is not None else {}
+            self.config_path = Path("/no/existe/config.toml")
+            self.daemon_online = False
+            self.status = {}
+            self._preview_dir = None
+            self._preview_cache_key = None
+            self._anim_origen = None
+            self.actualizaciones = 0
+            self.textura = None
+
+        # Metodos reales de LcdWindow, sobre el doble.
+        def _socket_path(self):
+            return self.gui.LcdWindow._socket_path(self)
+
+        def _ensure_client(self):
+            return self.gui.LcdWindow._ensure_client(self)
+
+        def _source_path(self):
+            return self.source_path
+
+        def _update_status_widgets(self):
+            self.actualizaciones += 1
+
+        def _on_status_result(self, response):
+            return self.gui.LcdWindow._on_status_result(self, response)
+
+        def _preview_is_gif(self):
+            return self.gui.LcdWindow._preview_is_gif(self)
+
+        def _preview_dir_path(self):
+            return self.gui.LcdWindow._preview_dir_path(self)
+
+        def _on_close_request(self, *args):
+            return self.gui.LcdWindow._on_close_request(self, *args)
+
+        def _set_texture(self, path):
+            self.textura = path
+
+        def _cleanup_preview_dir(self):
+            return self.gui.LcdWindow._cleanup_preview_dir(self)
+
+        def _stop_gif_animation(self):
+            return self.gui.LcdWindow._stop_gif_animation(self)
+
+        def _preview_cache_key_for(self, mode):
+            return self.gui.LcdWindow._preview_cache_key_for(self, mode)
+
+        def _preview_name(self, mode):
+            return self.gui.LcdWindow._preview_name(self, mode)
+
+    class _FilaFalsa:
+        def __init__(self, indice):
+            self.indice = indice
+
+        def get_selected(self):
+            return self.indice
+
+    class _EtiquetaFalsa:
+        def __init__(self):
+            self.texto = ""
+
+        def set_text(self, texto):
+            self.texto = texto
+
+    def _ventana(self, client=None, **kwargs):
+        from lcdtuf.client import ControlClient
+
+        if client is None:
+            client = ControlClient("/run/lcd-tuf/control.sock")
+        return self._VentanaFalsa(self.gui, client, **kwargs)
+
+    # ------------------------------------------------------------------
+    # T31: el poll no bloquea
+    # ------------------------------------------------------------------
+    def test_el_poll_de_estado_no_bloquea(self):
+        import threading
+
+        class ClienteLento:
+            def __init__(self):
+                self.empezado = threading.Event()
+                self.liberar = threading.Event()
+                self.terminado = threading.Event()
+                self.hilo = None
+                self.timeout = None
+                self.socket_path = "/run/lcd-tuf/control.sock"
+
+            def request(self, payload, timeout=None):
+                self.hilo = threading.get_ident()
+                self.timeout = timeout
+                self.empezado.set()
+                self.liberar.wait(5.0)
+                self.terminado.set()
+                return {"ok": True, "status": {"state": "enviando"}}
+
+        cliente = ClienteLento()
+        ventana = self._ventana(cliente)
+        import time
+
+        inicio = time.monotonic()
+        self.assertTrue(self.gui.LcdWindow._poll_status(ventana))
+        self.assertLess(time.monotonic() - inicio, 0.2,
+                        "el poll no puede esperar al daemon")
+        self.assertTrue(cliente.empezado.wait(2.0))
+        self.assertFalse(cliente.terminado.is_set())
+        self.assertNotEqual(cliente.hilo, threading.get_ident(),
+                            "la peticion va en otro hilo")
+        # El poll usa el timeout corto.
+        self.assertEqual(cliente.timeout, self.gui.STATUS_TIMEOUT)
+        cliente.liberar.set()
+
+    def test_una_respuesta_con_error_no_es_daemon_en_linea(self):
+        ventana = self._ventana()
+        self.gui.LcdWindow._on_status_result(
+            ventana, {"ok": False, "error": "algo fallo"})
+        self.assertFalse(ventana.daemon_online)
+        self.assertEqual(ventana.status, {})
+        self.assertEqual(ventana.actualizaciones, 1)
+
+    def test_una_respuesta_correcta_deja_el_daemon_en_linea(self):
+        ventana = self._ventana()
+        self.gui.LcdWindow._on_status_result(
+            ventana, {"ok": True, "status": {"state": "enviando"}})
+        self.assertTrue(ventana.daemon_online)
+        self.assertEqual(ventana.status, {"state": "enviando"})
+
+    def test_un_daemon_caido_no_revienta(self):
+        ventana = self._ventana()
+        # None es lo que llega cuando el daemon no esta: no debe raises.
+        self.gui.LcdWindow._on_status_result(ventana, None)
+        self.assertFalse(ventana.daemon_online)
+        self.assertEqual(ventana.status, {})
+
+    # ------------------------------------------------------------------
+    # T35: el socket puede cambiar
+    # ------------------------------------------------------------------
+    def test_el_cliente_se_recrea_si_cambia_el_socket(self):
+        from lcdtuf.client import ControlClient
+
+        cliente = ControlClient("/run/lcd-tuf/control.sock")
+        ventana = self._ventana(cliente, config={
+            "daemon": {"socket_path": "/run/otro/control.sock"}})
+        nuevo = self.gui.LcdWindow._ensure_client(ventana)
+        self.assertIsNot(nuevo, cliente)
+        self.assertEqual(nuevo.socket_path, "/run/otro/control.sock")
+        # Y si la ruta no cambia, se reutiliza.
+        otro = self.gui.LcdWindow._ensure_client(ventana)
+        self.assertIs(otro, nuevo)
+
+    def test_el_socket_se_relee_del_toml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "config.toml"
+            nuevo_socket = Path(tmp) / "otro.sock"
+            ruta.write_text(f'[daemon]\nsocket_path = "{nuevo_socket}"\n',
+                            encoding="utf-8")
+            ventana = self._ventana(config={
+                "daemon": {"socket_path": "/run/viejo.sock"}})
+            ventana.config_path = ruta
+            self.assertEqual(self.gui.LcdWindow._socket_path(ventana),
+                             str(nuevo_socket))
+
+    # ------------------------------------------------------------------
+    # T34: directorio privado para la vista previa
+    # ------------------------------------------------------------------
+    def test_el_directorio_de_la_vista_previa_es_privado(self):
+        import os
+        import stat
+
+        directorio = self.gui.new_preview_dir()
+        try:
+            modo = stat.S_IMODE(os.stat(directorio).st_mode)
+            self.assertEqual(modo, 0o700)
+            self.assertEqual(directorio.parent, Path(tempfile.gettempdir()))
+            # Nada de la ruta predecible de antes.
+            self.assertNotEqual(directorio.name, "lcd-tuf-preview")
+            self.assertNotEqual(directorio,
+                                Path(tempfile.gettempdir()) / "lcd-tuf-preview")
+        finally:
+            import shutil
+
+            shutil.rmtree(directorio, ignore_errors=True)
+
+    def test_el_directorio_se_borra_al_cerrar_la_ventana(self):
+        import shutil
+
+        ventana = self._ventana()
+        directorio = ventana._preview_dir_path()
+        self.assertTrue(directorio.exists())
+        ventana._on_close_request()
+        self.assertFalse(directorio.exists())
+        self.assertIsNone(ventana._preview_dir)
+        # Y no falla si se llama dos veces.
+        ventana._on_close_request()
+        shutil.rmtree(directorio, ignore_errors=True)
+
+    def test_la_gui_no_usa_la_ruta_predecible_de_tmp(self):
+        texto = (REPO / "lcdtuf" / "gui.py").read_text(encoding="utf-8")
+        self.assertNotIn('"lcd-tuf-preview"', texto)
+        self.assertNotIn("gettempdir() /", texto)
+
+    # ------------------------------------------------------------------
+    # Plan 4.1 y 4.2: la vista previa local no se rehace cada segundo
+    # ------------------------------------------------------------------
+    def test_la_vista_previa_no_se_regenera_si_el_origen_no_cambia(self):
+        from PIL import Image
+
+        from lcdtuf import imaging
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origen = Path(tmp) / "panel.jpg"
+            Image.new("RGB", (320, 320), (10, 20, 30)).save(origen)
+            ventana = self._ventana(source_path=origen)
+            ventana.mode_row = self._FilaFalsa(0)
+            ventana.preview_caption = self._EtiquetaFalsa()
+            llamadas = []
+            real = imaging.convert_image
+
+            def contando(source, destino, *args, **kwargs):
+                llamadas.append(destino)
+                # Se hace la conversion sin ffmpeg: aqui solo importa el
+                # numero de veces que se regenera la vista previa.
+                Image.new("RGB", (320, 320), (10, 20, 30)).save(destino)
+
+            imaging.convert_image = contando
+            try:
+                self.gui.LcdWindow._render_local_preview(ventana)
+                self.gui.LcdWindow._render_local_preview(ventana)
+            finally:
+                imaging.convert_image = real
+            self.assertEqual(len(llamadas), 1,
+                             "la vista previa no se rehace cada segundo")
+            # Si el origen cambia, se vuelve a generar.
+            import os
+
+            os.utime(origen, (0, 0))
+            imaging.convert_image = contando
+            try:
+                self.gui.LcdWindow._render_local_preview(ventana)
+            finally:
+                imaging.convert_image = real
+            self.assertEqual(len(llamadas), 2)
+
+    def test_el_gif_no_se_reabre_cada_segundo(self):
+        ventana = self._ventana(source_path=Path("/tmp/cortina.gif"))
+        ventana.mode_row = self._FilaFalsa(1)  # modo gif
+        ventana.preview_caption = self._EtiquetaFalsa()
+        arrancadas = []
+
+        def arrancando(path):
+            arrancadas.append(path)
+            ventana._anim_origen = str(path)
+            return True
+
+        ventana._start_gif_animation = arrancando
+        self.gui.LcdWindow._render_local_preview(ventana)
+        self.gui.LcdWindow._render_local_preview(ventana)
+        self.assertEqual(len(arrancadas), 1,
+                         "el GIF no se vuelve a abrir cada segundo")

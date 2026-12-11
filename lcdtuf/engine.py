@@ -33,7 +33,7 @@ class DisplayEngine:
         self.config = config
         self.config_path = Path(config_path) if config_path else None
         self.preview_path = Path(preview_path) if preview_path else None
-        self.log = logger or (lambda message: None)
+        self.log = logger or (lambda message, level="info": None)
 
         self._lock = threading.RLock()
         self._tmp = tempfile.TemporaryDirectory(prefix="lcdtuf-")
@@ -216,19 +216,29 @@ class DisplayEngine:
             else:
                 self._write_preview(dashboard.load_base_image(frames[0][0], 0))
 
-    def _write_preview(self, image_path: Path) -> None:
-        """Guarda una copia PNG de lo que se envia, para la vista previa."""
+    def _write_preview(self, image) -> None:
+        """Guarda una copia PNG de lo que se envia, para la vista previa.
+
+        Acepta una ruta o una imagen de Pillow: el modo imagen compone la
+        tarjeta en memoria y la pasa aqui.
+        """
         if not self.preview_path:
             return
         try:
             from PIL import Image
 
             self.preview_path.parent.mkdir(parents=True, exist_ok=True)
-            with Image.open(image_path) as im:
-                im.convert("RGB").save(self.preview_path, format="PNG")
+            if isinstance(image, Image.Image):
+                image.convert("RGB").save(self.preview_path, format="PNG")
+            else:
+                with Image.open(image) as im:
+                    im.convert("RGB").save(self.preview_path, format="PNG")
             self._relax_preview_permissions()
-        except Exception:
-            pass
+        except Exception as exc:
+            # El error no se traga: si la vista previa no sale, hay que
+            # saberlo (antes se perdia en silencio).
+            self.content_error = str(exc)
+            self.log(f"No se pudo escribir la vista previa: {exc}", "warn")
 
     def _relax_preview_permissions(self) -> None:
         import os
@@ -398,13 +408,17 @@ class DisplayEngine:
                     self.prepare()
                 if not self._frames:
                     return False
-                ok = True
-                for packets, delay in self._frames:
-                    frame_ok = self._send_packets(packets, 0.0)
-                    ok = ok or frame_ok
-                    self._record(frame_ok)
+                # El ack se pide solo en el primer cuadro del ciclo: el
+                # resto va sin timeout para no ralentizar la animacion.
+                acked = False
+                for index, (packets, delay) in enumerate(self._frames):
+                    timeout = self.ack_timeout if index == 0 else 0.0
+                    frame_ok = self._send_packets(packets, timeout)
+                    if index == 0:
+                        acked = frame_ok
+                    self._record(frame_ok, con_ack=(index == 0))
                     time.sleep(delay)
-                return ok
+                return acked
 
             if not self._static_packets:
                 self.prepare()
@@ -414,8 +428,12 @@ class DisplayEngine:
             self._record(ok)
             return ok
 
-    def _record(self, ok: bool) -> None:
+    def _record(self, ok: bool, con_ack: bool = True) -> None:
         self.frames_sent += 1
+        if not con_ack:
+            # Un cuadro enviado sin pedir ack no dice nada del estado de
+            # la conexion: no debe pisar el ultimo ack real.
+            return
         self.last_ack = ok
         if ok:
             self.last_ack_time = time.time()

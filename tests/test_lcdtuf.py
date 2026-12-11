@@ -1186,3 +1186,101 @@ class TestDashboard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDiffConfig(unittest.TestCase):
+    def test_solo_devuelve_las_claves_cambiadas(self):
+        viejo = {"display": {"mode": "image", "brightness": 100},
+                 "source": {"path": "./a.jpg"}}
+        nuevo = {"display": {"mode": "gif", "brightness": 100},
+                 "source": {"path": "./a.jpg"}}
+        self.assertEqual(config_mod.diff_config(viejo, nuevo),
+                         {"display": {"mode": "gif"}})
+
+    def test_una_clave_nueva_sigue_siendo_un_cambio(self):
+        viejo = {"display": {"mode": "image"}}
+        nuevo = {"display": {"mode": "image", "raw": True}}
+        self.assertEqual(config_mod.diff_config(viejo, nuevo),
+                         {"display": {"raw": True}})
+
+    def test_sin_cambios_no_devuelve_nada(self):
+        config = config_mod.default_config()
+        self.assertEqual(config_mod.diff_config(config, dict(config)), {})
+
+
+class TestPreviewImagen(unittest.TestCase):
+    def test_en_modo_imagen_se_escribe_la_vista_previa(self):
+        from lcdtuf import engine as engine_mod
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origen = Path(tmp) / "panel.jpg"
+            Image.new("RGB", (320, 320), (10, 20, 30)).save(origen)
+            preview = Path(tmp) / "preview.png"
+            config = config_mod.default_config()
+            config["display"]["mode"] = "image"
+            config["source"]["path"] = str(origen)
+            motor = engine_mod.DisplayEngine(config, None, preview)
+            self.addCleanup(motor.close)
+            motor.prepare()
+            self.assertIsNone(motor.content_error)
+            self.assertTrue(preview.exists(), "la vista previa debe escribirse")
+
+    def test_el_error_de_la_vista_previa_no_se_traga(self):
+        from lcdtuf import engine as engine_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            preview = Path(tmp) / "preview.png"
+            motor = engine_mod.DisplayEngine(config_mod.default_config(), None,
+                                            preview)
+            self.addCleanup(motor.close)
+            motor._write_preview(Path(tmp) / "no-existe.png")
+            self.assertIsNotNone(motor.content_error)
+
+
+class TestAckGif(unittest.TestCase):
+    def test_el_ack_se_pide_en_el_primer_cuadro(self):
+        from lcdtuf import engine as engine_mod
+
+        class SesionFalsa:
+            is_open = True
+
+            def __init__(self):
+                self.timeouts = []
+
+            def send_init(self, brightness=100):
+                return None
+
+            def close(self):
+                return None
+
+            def send(self, packets, send_init=True, ack_timeout=2.0,
+                     brightness=100):
+                self.timeouts.append(ack_timeout)
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = config_mod.default_config()
+            config["display"]["mode"] = "gif"
+            motor = engine_mod.DisplayEngine(config, None, None)
+            self.addCleanup(motor.close)
+            sesion = SesionFalsa()
+            motor.session = sesion
+            motor._frames = [([b"a"], 0.0), ([b"b"], 0.0), ([b"c"], 0.0)]
+            motor.send_cycle()
+            self.assertEqual(sesion.timeouts[0], motor.ack_timeout)
+            self.assertEqual(sesion.timeouts[1:], [0.0, 0.0])
+            self.assertTrue(motor.last_ack)
+            self.assertEqual(motor.frames_sent, 3)
+
+    def test_un_cuadro_sin_ack_no_pisa_el_ultimo_ack(self):
+        from lcdtuf import engine as engine_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            motor = engine_mod.DisplayEngine(config_mod.default_config(), None,
+                                            None)
+            self.addCleanup(motor.close)
+            motor.last_ack = True
+            motor._record(False, con_ack=False)
+            self.assertTrue(motor.last_ack)
+            self.assertEqual(motor.frames_sent, 1)

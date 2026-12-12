@@ -2098,11 +2098,9 @@ class TestTiemposDeFfmpeg(unittest.TestCase):
     def test_todas_las_llamadas_a_ffmpeg_tienen_tope(self):
         """Un ffmpeg colgado no puede tumbar el motor."""
         import ast
-        from pathlib import Path as P
 
         for modulo in ("lcdtuf/imaging.py", "lcdtuf/gifcheck.py"):
-            arbol = ast.parse((P("/home/luis/Documentos/lcd-tuf") / modulo)
-                              .read_text(encoding="utf-8"))
+            arbol = ast.parse((REPO / modulo).read_text(encoding="utf-8"))
             for nodo in ast.walk(arbol):
                 if not isinstance(nodo, ast.Call):
                     continue
@@ -2149,7 +2147,7 @@ class TestTiemposDeFfmpeg(unittest.TestCase):
     def test_extraer_un_gif_crea_el_directorio_de_salida(self):
         if not imaging.FFMPEG:
             self.skipTest("ffmpeg no disponible")
-        gif = Path("/home/luis/Documentos/lcd-tuf/gamer.gif")
+        gif = REPO / "gamer.gif"
         if not gif.exists():
             self.skipTest("no hay gif de prueba")
         with tempfile.TemporaryDirectory() as tmp:

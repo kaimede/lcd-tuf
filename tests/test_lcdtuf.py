@@ -871,7 +871,8 @@ class TestInstalador(unittest.TestCase):
                 tmp,
             )
         # El codigo sale de la ruta de root.
-        self.assertIn(f'WorkingDirectory="{libdir}"', texto)
+        # Sin comillas: systemd no las quita ahi.
+        self.assertIn(f"WorkingDirectory={libdir}", texto)
         self.assertIn(f'PYTHONPATH={libdir}', texto)
         # Y la configuracion sigue en el home del usuario.
         self.assertIn(f'--config "{config}"', texto)

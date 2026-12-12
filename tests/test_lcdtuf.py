@@ -2119,6 +2119,50 @@ class TestParadaOrdenada(unittest.TestCase):
             # Sin la ruta del TOML no se puede comprobar nada: no se avisa.
             self.assertEqual(config_mod.validate_config(config), [])
 
+    def test_el_runtime_dir_existente_no_cambia_de_permisos(self):
+        """El TOML no puede relajar los permisos de un directorio de root."""
+        import os
+        import stat as stat_mod
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "run"
+            runtime.mkdir(mode=0o700)
+            os.chmod(runtime, 0o700)
+            config = config_mod.default_config()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=runtime / "control.sock",
+                runtime_dir=runtime,
+                preview_path=runtime / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            daemon._prepare_runtime_dir()
+            modo = stat_mod.S_IMODE(os.stat(runtime).st_mode)
+            self.assertEqual(modo, 0o700,
+                             "un directorio que ya existia no se toca")
+
+    def test_el_runtime_dir_nuevo_si_lleva_permisos(self):
+        import os
+        import stat as stat_mod
+
+        from lcdtuf import daemon as daemon_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "run"
+            config = config_mod.default_config()
+            daemon = daemon_mod.LcdDaemon(
+                config, None,
+                socket_path=runtime / "control.sock",
+                runtime_dir=runtime,
+                preview_path=runtime / "preview.png",
+            )
+            self.addCleanup(daemon.engine.close)
+            daemon._prepare_runtime_dir()
+            modo = stat_mod.S_IMODE(os.stat(runtime).st_mode)
+            self.assertEqual(modo, 0o755)
+
     def test_el_daemon_espera_al_hilo_del_motor(self):
         from lcdtuf import daemon as daemon_mod
 

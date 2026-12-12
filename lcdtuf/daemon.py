@@ -94,15 +94,24 @@ class LcdDaemon:
     # ------------------------------------------------------------------
     # Ciclo de vida
     # ------------------------------------------------------------------
-    def start(self) -> None:
+    def _prepare_runtime_dir(self) -> None:
+        """Crea el directorio de trabajo y le da permisos solo si es nuevo.
+
+        Un directorio que ya existia puede tener permisos restrictivos a
+        proposito (por ejemplo /run/sshd): relajarlos porque el TOML
+        lo nombra seria cambiar los permisos de algo de root.
+        """
+        existed = self.runtime_dir.exists()
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        if existed:
+            return
         try:
-            # Solo se ajustan los permisos si el directorio es nuestro: no
-            # se tocan los de otro usuario.
-            if os.stat(self.runtime_dir).st_uid == os.geteuid():
-                os.chmod(self.runtime_dir, 0o755)
+            os.chmod(self.runtime_dir, 0o755)
         except OSError:
             pass
+
+    def start(self) -> None:
+        self._prepare_runtime_dir()
         self._start_control_server()
         thread = threading.Thread(target=self._engine_loop, name="engine",
                                   daemon=True)

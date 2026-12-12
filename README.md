@@ -1,8 +1,12 @@
-# LCD TUF Gaming LC III 360 ARGB LCD - Control en CachyOS
+# LCD TUF Gaming LC III 360 ARGB LCD - Control en Linux
 
 Control del LCD del refrigerador ASUS TUF Gaming LC III 360 ARGB
 (USB `0b05:1c7b`) desde Linux, con **interfaz grafica GTK4**, un **daemon
 systemd** que mantiene la pantalla siempre encendida y la CLI original.
+
+Funciona en cualquier distribucion de Linux con systemd: el nucleo solo usa
+la libreria estandar y el kernel (`/dev/hidraw*`, `/sys`, `/proc`). Esta
+probado en CachyOS.
 
 ## Como queda
 
@@ -27,14 +31,79 @@ sudo ./scripts/install.sh
 ```
 
 Eso instala el servicio systemd `lcd-tuf.service` (como root, porque abrir
-`/dev/hidraw*` lo requiere), lo habilita al arranque y añade el acceso
-"LCD TUF" al menu de aplicaciones.
+`/dev/hidraw*` lo requiere), lo habilita al arranque, crea el comando
+`~/.local/bin/lcd-tuf`, anade el acceso "LCD TUF" al menu de aplicaciones y
+prepara `config.toml` rellenando lo que falte (no hay rutas absolutas ni
+nombres de usuario en el repo: todo se deduce de donde este el proyecto).
+
+El codigo que ejecuta el servicio se instala en `/usr/lib/lcd-tuf`, propiedad
+de root; la configuracion se queda en tu home. La separacion es a proposito:
+aunque el servicio corra como tu usuario, el codigo no puede vivir en un
+directorio que puedas escribir tu.
+
+**El servicio no corre como root.** Se instala un grupo (`lcd-tuf`) y una
+regla udev que da el panel a ese grupo; la unidad lo recibe como grupo
+suplementario, asi que no tenes que meterte en el grupo ni cerrar sesion. Si
+en tu maquina el grupo o la regla no funcionan, puedes volver al modo
+antiguo:
+
+```bash
+sudo ./scripts/install.sh --root
+```
+
+Y si al reanudar de una suspension el panel se queda apagado (el kernel
+desata las interfaces USB), hay un helper de root que lo arregla:
+
+```bash
+sudo ./scripts/install.sh --rebind-helper
+```
+
+Para ver lo que se haria sin tocar nada (no hace falta root):
+
+```bash
+./scripts/install.sh --dry-run
+```
+
+El instalador **no instala nada del sistema**: comprueba las dependencias y
+te dice que paquetes faltan segun tu distro. Si prefieres tambien poder usar
+el panel sin root, instala la regla udev:
+
+```bash
+sudo ./scripts/install.sh --udev
+```
 
 Para desinstalarlo:
 
 ```bash
-sudo ./scripts/uninstall.sh
+sudo ./scripts/uninstall.sh            # y --udev si la instalaste asi
 ```
+
+### Requisitos por distro
+
+El nucleo no necesita nada externo. Esto es solo para la GUI, el dashboard y
+la conversion de imagenes:
+
+| Dependencia | Arch / CachyOS | Debian / Ubuntu | Fedora | Para que sirve |
+|---|---|---|---|---|
+| Python 3.11+ | `python` | `python3` | `python3` | nucleo (usa `tomllib`) |
+| Pillow | `python-pillow` | `python3-pil` | `python3-pillow` | dashboard y conversion |
+| tomlkit | `python-tomlkit` | `python3-tomlkit` | `python3-tomlkit` | opcional: conserva comentarios del TOML |
+| PyGObject | `python-gobject` | `python3-gi` | `python3-gobject` | **obligatorio para la GUI** |
+| GTK4 | `gtk4` | `gir1.2-gtk-4.0` | `gtk4` | GUI |
+| libadwaita | `libadwaita` | `gir1.2-adw-1` | `libadwaita` | GUI |
+| ffmpeg | `ffmpeg` | `ffmpeg` | `ffmpeg` | conversion de imagenes (Pillow hace de respaldo) |
+
+### Compatibilidad
+
+| Elemento | Requisito |
+|---|---|
+| Nucleo, daemon y CLI | Linux con systemd y Python 3.11+ |
+| Interfaz grafica | GTK **4.8+** y libadwaita **1.4+** (GNOME 45+) |
+
+Distribuciones con la GUI lista: Arch, CachyOS, Manjaro, Fedora 40+,
+Ubuntu 24.04, Debian 13 y openSUSE Tumbleweed. En Debian 12 y Ubuntu 22.04
+el daemon y la CLI funcionan, pero la GUI necesita libadwaita 1.4+
+(comprueba con `./lcd-tuf doctor`).
 
 ### Permisos del dispositivo
 
@@ -66,10 +135,15 @@ La GUI no abre el dispositivo: habla con el daemon por un socket UNIX en
 `[daemon] control_user`). Si el daemon esta parado, la GUI guarda la
 configuracion y muestra una vista previa local.
 
+El acceso del menu usa un icono propio del proyecto
+(`assets/lcd-tuf.svg`, pixel art 8-bit como los GIF del panel); el
+instalador lo deja en el tema de iconos del sistema y del usuario.
+
 ## CLI
 
 ```bash
 ./lcd-tuf doctor                 # comprueba entorno, dispositivo y permisos
+./lcd-tuf init                    # prepara la configuracion para esta maquina
 ./lcd-tuf show screen.jpg        # envia la imagen en bucle (foreground)
 ./lcd-tuf show --once            # envia una vez y sale
 ./lcd-tuf show anim.gif --gif    # reproduce un GIF
@@ -100,15 +174,16 @@ interface_init = 0
 interface_bulk = 1
 
 [source]
-path = "./screen.jpg"
-rotate_degrees = 0
+path = "./gamer.gif"       # relativa al directorio de este fichero
+rotate_degrees = 180
 
 [display]
-mode = "image"             # image | gif | temps | overlay
-interval_ms = 2000         # ms entre re-envios
+mode = "gif"              # image | gif | temps | overlay
+interval_ms = 2000        # ms entre re-envios
 refresh_interval_ms = 1000 # cada cuanto se vuelve a pintar
-raw = false
-brightness = 100         # brillo del panel (0-100)
+raw = false               # envia el JPEG sin convertir
+overlay_temps = true      # barra de temperaturas sobre el GIF
+brightness = 100          # brillo del panel (0-100)
 
 [dashboard]
 time_format = "24h"        # 24h | 12h
@@ -121,13 +196,50 @@ reload_check_interval_ms = 500
 
 [daemon]
 socket_path = "/run/lcd-tuf/control.sock"
-control_user = "luis"      # quien puede hablar con el socket
+preview_path = "/run/lcd-tuf/preview.png" # dentro del runtime_dir
+runtime_dir = "/run/lcd-tuf"
+control_user = ""         # vacio = el propietario de este fichero
 
 [logging]
 level = "info"            # debug | info | warn | error
+color = true
 ```
 
-La GUI escribe este fichero cuando pulsas "Aplicar ahora".
+El fichero **no lleva rutas absolutas**: `source.path` es relativa al
+directorio del propio TOML, asi que el repositorio se puede clonar donde sea.
+`control_user` vacio significa "el daemon deduce el usuario del propietario
+de este fichero"; el instalador lo rellena con el usuario que instala.
+
+La GUI escribe este fichero cuando pulsas "Aplicar ahora", y solo manda las
+claves que has cambiado: lo que edites a mano mientras la ventana esta
+abierta no se pierde.
+
+## GIFs para el panel
+
+En el repo hay dos GIFs de ejemplo: `cyber-punk.gif` y `gamer.gif` (pixel art
+8-bit, 29 cuadros, 12 fps). Para usar el ultimo:
+
+```toml
+[source]
+path = "./gamer.gif"
+rotate_degrees = 180
+
+[display]
+mode = "gif"
+```
+
+El daemon relee el GIF cada vez que cambia la configuracion, asi que no hace
+falta reiniciar el servicio para cambiar de GIF.
+
+Antes de poner un GIF en el panel conviene comprobar que cada cuadro cabe en
+los 39 chunks del LCD y que los tiempos estan dentro de rango:
+
+```bash
+python3 scripts/check-gif.py gamer.gif --overlay
+```
+
+El pipeline para generar uno nuevo (arte base -> cuadros -> GIF) y sus limites
+estan en [docs/gif-gamer.md](docs/gif-gamer.md).
 
 ## Recuperacion automatica
 
@@ -159,11 +271,15 @@ El daemon esta pensado para que no haya que tocar nada a mano:
 - `ffmpeg` y `ffprobe` para convertir imagenes (Pillow es el respaldo si
   falta ffmpeg, pero el encoder de referencia es ffmpeg: ver
   `docs/protocol.md`).
-- `python-pillow` para el dashboard y la vista previa.
-- `python-tomlkit` (opcional) para que el daemon conserve los comentarios y
+- Pillow para el dashboard y la vista previa.
+- tomlkit (opcional) para que el daemon conserve los comentarios y
   el formato al reescribir `config.toml`. Sin el, funciona igual pero el
   fichero se regenera sin comentarios.
-- `gtk4` y `libadwaita` para la interfaz grafica.
+- PyGObject, GTK4 y libadwaita para la interfaz grafica.
+
+Los nombres de paquete exactos estan en
+[Requisitos por distro](#requisitos-por-distro) y `./lcd-tuf doctor` te dice
+que falta en tu maquina.
 
 ## Tests
 

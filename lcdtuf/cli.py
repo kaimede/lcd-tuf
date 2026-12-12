@@ -1,14 +1,17 @@
 """Interfaz de linea de comandos de lcd-tuf."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import signal
 import sys
 import threading
-import time
 from pathlib import Path
 
 from . import config as config_mod
@@ -18,6 +21,9 @@ from .engine import DisplayEngine
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = PACKAGE_ROOT / "config.toml"
+
+# Fuentes que se buscan cuando la configuracion no apunta a ninguna imagen.
+DEFAULT_SOURCE_CANDIDATES = ("gamer.gif", "cyber-punk.gif", "screen.jpg")
 
 
 def find_config(explicit: str | None = None) -> Path:
@@ -76,7 +82,7 @@ def _build_config(args, config_path: Path) -> dict:
 def cmd_show(args) -> int:
     config_path = find_config(args.config)
     config = _build_config(args, config_path)
-    problems = config_mod.validate_config(config)
+    problems = config_mod.validate_config(config, config_path)
     if problems:
         for problem in problems:
             print(f"Error: {problem}", file=sys.stderr)
@@ -170,6 +176,148 @@ def cmd_stop(args) -> int:
     return 0 if response.get("ok") else 1
 
 
+
+def _portable_path(path: Path, base: Path) -> str:
+    """Ruta relativa al directorio de la configuracion si se puede.
+
+    Asi el TOML sigue siendo valido si el repositorio se mueve de sitio.
+    """
+    return config_mod.portable_path(path, base)
+
+
+
+def _diff_keys(old: dict, new: dict, prefix: str = "") -> list[str]:
+    """Claves cuyo valor ha cambiado, con su ruta (tabla.clave)."""
+    changes: list[str] = []
+    for key in sorted(set(old) | set(new)):
+        before = old.get(key)
+        after = new.get(key)
+        if isinstance(before, dict) and isinstance(after, dict):
+            changes.extend(_diff_keys(before, after, f"{prefix}{key}."))
+        elif before != after:
+            changes.append(f"{prefix}{key}")
+    return changes
+
+
+
+def cmd_init(args) -> int:
+    """Prepara la configuracion para la maquina en la que se instala.
+
+    No pisa lo que el usuario haya configurado a mano: solo rellena lo que
+    falta, el usuario del socket de control y el fichero que se envia.
+    """
+    config_path = find_config(args.config)
+    config = config_mod.load_config(config_path)
+    original = copy.deepcopy(config)
+
+    # El usuario solo se escribe si se pide a mano: si se deja vacio, el
+    # daemon lo deduce del propietario de este fichero y el TOML sigue
+    # siendo portable entre maquinas.
+    user = str(args.user or "").strip()
+    if user and not str(config["daemon"].get("control_user") or "").strip():
+        config["daemon"]["control_user"] = user
+
+    base = config_mod.resolve_basedir(config, config_path).resolve()
+    source = None
+    if args.source:
+        source = Path(args.source).expanduser().resolve()
+    else:
+        current = config_mod.resolve_source_path(config, config_path)
+        if current.exists():
+            source = current
+        else:
+            # Se busca en el directorio del TOML y en la raiz del proyecto:
+            # si el TOML se ha movido a otra carpeta, esto lo arregla.
+            for directorio in (base, PACKAGE_ROOT.resolve()):
+                for name in DEFAULT_SOURCE_CANDIDATES:
+                    candidate = directorio / name
+                    if candidate.exists():
+                        source = candidate
+                        break
+                if source is not None:
+                    break
+    if source is not None:
+        config["source"]["path"] = _portable_path(source, base)
+        mode = config["display"]["mode"]
+        suffix = source.suffix.lower()
+        if suffix == ".gif" and mode == "image":
+            config["display"]["mode"] = "gif"
+        elif suffix != ".gif" and mode == "gif":
+            config["display"]["mode"] = "image"
+
+    changes = _diff_keys(original, config)
+    if changes:
+        try:
+            config_mod.save_config(config_path, config)
+        except OSError as exc:
+            print(f"No se pudo guardar {config_path}: {exc}", file=sys.stderr)
+            return 1
+        print(f"Configuracion actualizada: {config_path}")
+        for key in changes:
+            print(f"  {key}")
+    else:
+        print(f"Configuracion ya correcta: {config_path}")
+
+    final = config_mod.resolve_source_path(config, config_path)
+    usuario = config["daemon"]["control_user"] or f"el propietario de {config_path}"
+    print(f"Imagen:      {final} "
+          f"({'existe' if final.exists() else 'NO EXISTE'})")
+    print(f"Usuario:     {usuario}")
+    return 0 if final.exists() else 1
+
+
+
+def _check_gui_stack() -> str:
+    """Estado de GTK4 + libadwaita (solo informativo: la GUI es opcional)."""
+    try:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gtk
+
+        gtk = f"{Gtk.get_major_version()}.{Gtk.get_minor_version()}"
+        adw = (Adw.get_major_version(), Adw.get_minor_version())
+        adw_text = f"{adw[0]}.{adw[1]}"
+        if adw < (1, 4):
+            return (f"GTK {gtk}, libadwaita {adw_text} "
+                    "(hace falta libadwaita 1.4+ para la GUI)")
+        return f"GTK {gtk}, libadwaita {adw_text}"
+    except (ImportError, ValueError) as exc:
+        return f"NO DISPONIBLE ({exc})"
+
+
+def _device_group(node: Path) -> str:
+    """Grupo con acceso al nodo del dispositivo (vacio si no hay)."""
+    try:
+        import grp
+
+        return grp.getgrgid(os.stat(str(node)).st_gid).gr_name
+    except (ImportError, KeyError, OSError):
+        return ""
+
+
+def cmd_rebind(args) -> int:
+    """Re-ata las interfaces HID del refrigerador al driver usbhid.
+
+    Solo hace falta tras una suspension, y solo root puede escribir en
+    /sys. El helper de systemd lo llama al reanudar.
+    """
+    from .protocol import rebind_usbhid
+
+    config = config_mod.load_config(find_config(args.config))
+    device = config["device"]
+    atadas = rebind_usbhid(int(device["vendor_id"]), int(device["product_id"]))
+    if atadas:
+        print(f"Interfaces re-atadas: {', '.join(atadas)}")
+        return 0
+    if os.geteuid() != 0:
+        print("No se ha re-atado nada: hace falta root para escribir en /sys")
+        return 1
+    print("No habia interfaces que re-atar")
+    return 0
+
+
 def cmd_doctor(args) -> int:
     from . import imaging
     from .protocol import find_devices
@@ -192,6 +340,10 @@ def cmd_doctor(args) -> int:
 
     print(f"ffmpeg:      {imaging.FFMPEG or 'FALTA (se usara Pillow)'}")
 
+    # La GUI es opcional: el daemon y la CLI funcionan sin ella, asi que
+    # aqui solo se informa del estado del stack GTK4 + libadwaita.
+    print(f"GUI (GTK4):  {_check_gui_stack()}")
+
     pid = int(config["device"]["product_id"])
     init_node, bulk_node = find_devices(pid)
 
@@ -208,12 +360,17 @@ def cmd_doctor(args) -> int:
     if daemon_status and daemon_status.get("connected"):
         print(f"Dispositivo: init={daemon_status.get('init_node')} "
               f"bulk={daemon_status.get('bulk_node')}")
-        print("Permisos:    OK (el servicio accede como root)")
+        # En modo usuario el daemon abre el panel con el grupo del
+        # dispositivo, no con root.
+        print("Permisos:    OK (el servicio tiene el dispositivo abierto)")
     elif init_node and bulk_node:
         print(f"Dispositivo: init={init_node} bulk={bulk_node}")
         readable = os.access(str(init_node), os.R_OK | os.W_OK)
+        grupo = _device_group(init_node)
+        print(f"Grupo:       {grupo or 'sin grupo de acceso'}")
         if not readable:
-            print("Permisos:    SIN ACCESO (usa sudo o instala la regla udev)")
+            print("Permisos:    SIN ACCESO (instala la regla udev con "
+                  "scripts/install.sh)")
             ok = False
         else:
             print("Permisos:    OK")
@@ -290,14 +447,25 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="Comprueba el entorno y el dispositivo")
     doctor.set_defaults(func=cmd_doctor)
 
+    rebind = sub.add_parser(
+        "rebind",
+        help="Re-ata las interfaces USB del panel (necesita root)",
+    )
+    rebind.set_defaults(func=cmd_rebind)
+
+    init = sub.add_parser(
+        "init",
+        help="Prepara la configuracion para esta maquina",
+    )
+    init.add_argument("--user", help="Usuario que puede hablar con el socket")
+    init.add_argument("--source", help="Imagen o GIF que se envia al panel")
+    init.set_defaults(func=cmd_init)
+
     return parser
 
 
 def legacy_main(argv: list[str] | None = None) -> int:
     """Parser antiguo de lcd-show.py, compatible con los flags del README."""
-
-# Copyright (C) 2026 Luis
-# SPDX-License-Identifier: AGPL-3.0-or-later
     parser = argparse.ArgumentParser(
         prog="lcd-show.py",
         description="Show an image on the ASUS LCD cooler (modo legacy)",
@@ -379,7 +547,13 @@ def legacy_main(argv: list[str] | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ValueError as exc:
+        # Un TOML que no parsea no es un fallo del programa: es un
+        # problema del fichero, y hay que decirlo sin traceback.
+        print(f"Error de configuracion: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

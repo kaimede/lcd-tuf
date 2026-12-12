@@ -4,14 +4,46 @@ After=multi-user.target
 
 [Service]
 Type=simple
-WorkingDirectory=__REPO__
-ExecStart=/usr/bin/python3 -m lcdtuf --config __REPO__/config.toml daemon
+# El codigo se instala en una ruta de root (__LIBDIR__) y la configuracion
+# sigue en el home del usuario (__CONFIG__): el codigo no puede ser del
+# usuario, la configuracion si.
+# OJO: en WorkingDirectory y Environment NO se ponen comillas: systemd no
+# las quita ahi y las toma como parte del valor (una ruta entrecomillada no
+# es una ruta absoluta). En ExecStart si valen, porque es una linea de
+# orden con su propio'analyseo de comillas.
+__USER_DIRECTIVES__
+WorkingDirectory=__LIBDIR__
+ExecStart=__PYTHON__ -m lcdtuf --config "__CONFIG__" daemon
 Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONPATH=__REPO__
+Environment=PYTHONPATH=__LIBDIR__
 Restart=always
 RestartSec=3
 RuntimeDirectory=lcd-tuf
-RuntimeDirectoryMode=0755
+RuntimeDirectoryMode=__RUNTIME_DIR_MODE__
+
+# Endurecimiento de la unidad (S13).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/run/lcd-tuf
+# Lo que crea el servicio no lo puede leer cualquiera: sin UMask, el
+# preview.png (lo que se ve en el panel) queda en 0644.
+UMask=0077
+ProtectClock=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+SystemCallArchitectures=native
+# ProtectKernelTunables NO se usa: el daemon re-ata las interfaces USB
+# escribiendo en /sys/bus/usb/drivers/usbhid/bind cuando el dispositivo
+# vuelve de una suspension.
+# PrivateDevices tampoco: el daemon necesita /dev/hidraw*.
+# ProtectHome NO se usa a proposito: el daemon escribe el config.toml del
+# usuario (comando apply) y la configuracion vive en el home por decision.
+# DevicePolicy=closed tampoco se usa: el daemon necesita /dev/hidraw* y los
+# dispositivos de caracteres habituales de Python; cerrarlos deja el
+# servicio sin poder arrancar y aqui no hay forma de probarlo.
 
 [Install]
 WantedBy=multi-user.target

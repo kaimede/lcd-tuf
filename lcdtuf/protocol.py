@@ -191,17 +191,26 @@ def prepare_packets(jpeg_data: bytes) -> list[bytes]:
 
 
 def read_exact(fd, length: int, timeout: float = 2.0) -> bytes:
+    """Lee exactamente `length` bytes del dispositivo.
+
+    Una lectura puede devolver menos de lo pedido: si eso ocurre, se
+    acumula hasta completar o hasta agotar el timeout. Devolver una
+    lectura parcial hacia que el ack pareciese no haber llegado.
+    """
     deadline = time.monotonic() + timeout
-    while True:
+    buffer = bytearray()
+    while len(buffer) < length:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Timed out waiting for device")
         ready, _, _ = select.select([fd], [], [], remaining)
         if not ready:
             continue
-        data = os.read(fd, length)
-        if data:
-            return data
+        data = os.read(fd, length - len(buffer))
+        if not data:
+            raise TimeoutError("El dispositivo cerro la conexion")
+        buffer += data
+    return bytes(buffer)
 
 
 def drain(fd) -> None:

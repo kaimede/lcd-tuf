@@ -7,12 +7,17 @@ en Linux: nucleo Python sin dependencias externas, daemon systemd, CLI y GUI GTK
 
 - Install deps: no hay gestor de paquetes (sin `pyproject.toml`); el nucleo solo usa la
   libreria estandar. La GUI necesita `gi` (PyGObject) del sistema.
-- Install service: `sudo ./scripts/install.sh` (unidad systemd + acceso en el menu)
-- Uninstall service: `sudo ./scripts/uninstall.sh`
-- Start dev: `./lcd-tuf <show|daemon|gui|status|stop|doctor>` o `python3 -m lcdtuf <subcomando>`
+- Install service: `sudo ./scripts/install.sh` (unidad systemd + acceso en el menu).
+  Por defecto el servicio corre **como el usuario que instala** (grupo `lcd-tuf`
+  para el dispositivo); `--root` vuelve al modo root, `--udev` anade la regla
+  para la CLI y la GUI, `--rebind-helper` instala el helper de reanudar y
+  `--dry-run` enseña lo que se haria sin escribir nada y sin necesitar root.
+  El codigo se instala en `/usr/lib/lcd-tuf` (de root) y la configuracion
+  sigue en el home del usuario
+- Start dev: `./lcd-tuf <show|daemon|gui|status|stop|doctor|init>` o `python3 -m lcdtuf <subcomando>`
 - Build: no aplica (se ejecuta desde el checkout)
 - Test: `python3 -m unittest discover -s tests -v`
-- Lint: no hay linter ni formateador configurado
+- Lint: `ruff check .` (configuracion en `ruff.toml`); se ejecuta tambien en CI
 - Typecheck: no hay typechecker configurado (las firmas usan type hints)
 - Estado del servicio: `systemctl status lcd-tuf` / `systemctl restart lcd-tuf`
 
@@ -20,12 +25,17 @@ en Linux: nucleo Python sin dependencias externas, daemon systemd, CLI y GUI GTK
 
 - `lcdtuf/` — paquete Python: `protocol.py` (paquetes HID), `imaging.py` (JPEG 320x320),
   `sensors.py` (`/proc` y `/sys`), `dashboard.py` (tarjeta de temperaturas),
-  `engine.py` (envio y reconexion), `config.py`, `daemon.py`, `client.py`, `cli.py`, `gui.py`
+  `engine.py` (envio y reconexion), `config.py`, `daemon.py`, `client.py`, `cli.py`, `gui.py`,
+  `gifcheck.py` (comprobacion de GIFs)
 - `lcd-tuf` — lanzador bash que resuelve el repo (funciona desde `~/.local/bin`)
 - `config.toml` — configuracion del daemon/GUI; se recarga sola cuando cambia en disco
-- `systemd/` — `lcd-tuf.service` (plantilla con el placeholder `__REPO__`)
-- `scripts/` — `install.sh`, `uninstall.sh`, `lcd-tuf.desktop`
+- `systemd/` — `lcd-tuf.service` (plantilla con los placeholders `__LIBDIR__`,
+  `__CONFIG__` y `__PYTHON__`)
+- `scripts/` — `install.sh`, `uninstall.sh`, `lcd-tuf.desktop`, `render-template.py`
+  (sustituye los placeholders de las plantillas)
 - `tests/` — `test_lcdtuf.py`, tests `unittest` del nucleo
+- `odd/tasks/` — documentos de feature (ODD) con las specs y las tareas
+- `.github/workflows/tests.yml` — CI: suite de tests en 3.12-3.14 y `ruff`
 - `docs/` — `protocol.md`, `servicio.md`, `TROUBLESHOOTING.md`, notas de origen
 - `lcd-show.py` — script original previo al empaquetado (se conserva por historial)
 
@@ -42,11 +52,12 @@ en Linux: nucleo Python sin dependencias externas, daemon systemd, CLI y GUI GTK
 - Solo la libreria estandar en el nucleo (`tomllib`, `socket`, `select`); la GUI es la unica
   que usa `gi`
 - El nucleo no importa la GUI ni la CLI: la GUI usa `gi`, y la CLI y el daemon usan el nucleo
-- Sin linter ni formateador: sigue el estilo del archivo que edites (lineas de ~95 chars)
+- `ruff` con `ruff.toml` (lineas de ~95 chars, imports sin usar, etc.); sigue el estilo
+  del archivo que edites
 
 ## Testing instructions
 
-- Unit tests: `python3 -m unittest discover -s tests -v` (`unittest`, 27 tests en
+- Unit tests: `python3 -m unittest discover -s tests -v` (`unittest`, 79 tests en
   `tests/test_lcdtuf.py`)
 - E2E tests: no hay suite automatizada; la verificacion real es sobre hardware
 - Los tests no tocan el dispositivo real: usan `tempfile` y stubs
@@ -64,17 +75,30 @@ en Linux: nucleo Python sin dependencias externas, daemon systemd, CLI y GUI GTK
 
 - El protocolo del panel no esta documentado por el fabricante: `docs/protocol.md` es la
   fuente de verdad y sus datos fueron verificados en hardware real
-- El servicio corre como root porque `/dev/hidraw*` lo requiere. Sin root: regla udev en
-  `/etc/udev/rules.d/70-lcd-tuf.rules`
+- El servicio corre como el usuario que instala, no como root: el panel se abre
+  con el grupo `lcd-tuf` (regla udev en `/etc/udev/rules.d/70-lcd-tuf.rules`) y
+  la unidad lo recibe como grupo suplementario. Root solo hace falta al
+  instalar y, si hace falta, para el helper que re-ata el USB al reanudar
+- El codigo que ejecuta el servicio es de root (`/usr/lib/lcd-tuf`); la configuracion
+  es del usuario. El daemon nunca debe ejecutar codigo de un directorio escribible por
+  un usuario sin privilegios
 - La GUI se comunica con el daemon por socket UNIX en `/run/lcd-tuf/control.sock`;
   el daemon sigue vivo si el cliente se desconecta
-- `systemd/lcd-tuf.service` y `scripts/lcd-tuf.desktop` son plantillas con `__REPO__`;
-  `scripts/install.sh` la sustituye al instalar
+- `systemd/lcd-tuf.service` y `scripts/lcd-tuf.desktop` son plantillas con marcadores
+  (`__LIBDIR__`, `__CONFIG__`, `__PYTHON__`, `__BIN__`); `scripts/install.sh` las
+  sustituye al instalar con `scripts/render-template.py` (no con `sed`: en `sed`, `&`
+  significa el texto que acaba de coincidir)
+- El proyecto es portable: nada de rutas absolutas ni nombres de usuario en el repo.
+  `config.toml` usa rutas relativas a su propio directorio y `[daemon].control_user`
+  vacio (el daemon lo deduce del propietario del TOML). `lcd-tuf init` rellena lo
+  que falte para la maquina en la que se instala
 
 ## Security
 
 - Nunca commitees secretos ni claves; `config.toml` esta en el repo y es configurable
-- `config.toml` puede contener rutas absolutas de la maquina (`[source].path`,
-  `[daemon].socket_path`); no las trates como portables
-- Los scripts de `scripts/` escriben en `/etc` y necesitan root: ejecuta `sudo` solo cuando
-  el usuario lo pida
+- `config.toml` puede contener rutas absolutas si el usuario las pone a mano
+  (`[source].path`); por defecto son relativas al directorio del TOML
+- Los scripts de `scripts/` escriben en `/etc` y `/usr/lib` y necesitan root: ejecuta
+  `sudo` solo cuando el usuario lo pida
+- El socket de control (`/run/lcd-tuf/control.sock`) nunca puede quedar con permisos de
+  escritura para otros, y el daemon comprueba las credenciales del par (`SO_PEERCRED`)

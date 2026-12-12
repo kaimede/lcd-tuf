@@ -11,7 +11,7 @@ Type=simple
 # las quita ahi y las toma como parte del valor (una ruta entrecomillada no
 # es una ruta absoluta). En ExecStart si valen, porque es una linea de
 # orden con su propio'analyseo de comillas.
-# __USER_DIRECTIVES__
+__USER_DIRECTIVES__
 WorkingDirectory=__LIBDIR__
 ExecStart=__PYTHON__ -m lcdtuf --config "__CONFIG__" daemon
 Environment=PYTHONUNBUFFERED=1

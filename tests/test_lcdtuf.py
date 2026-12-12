@@ -981,6 +981,10 @@ class TestInstalador(unittest.TestCase):
             self.assertIn("User=luis", unidad)
             self.assertIn("SupplementaryGroups=lcd-tuf", unidad)
             self.assertIn("RuntimeDirectoryMode=0700", unidad)
+            # La linea no puede estar comentada: asi el servicio seguia
+            # corriendo como root sin que se notase.
+            lineas = [linea.strip() for linea in unidad.splitlines()]
+            self.assertIn("User=luis", lineas)
 
     def test_la_unidad_en_modo_root_no_lleva_usuario(self):
         """El modo root es el escape hatch: la unidad va sin User=."""
@@ -995,6 +999,9 @@ class TestInstalador(unittest.TestCase):
             self.assertNotIn("User=", unidad)
             self.assertNotIn("SupplementaryGroups=", unidad)
             self.assertIn("RuntimeDirectoryMode=0755", unidad)
+            lineas = [linea.strip() for linea in unidad.splitlines()]
+            self.assertFalse([linea for linea in lineas
+                              if linea.startswith("User=")])
 
     def test_el_instalador_prepara_el_grupo_y_la_regla_udev(self):
         instalador = (REPO / "scripts" / "install.sh").read_text(

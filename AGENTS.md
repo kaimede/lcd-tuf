@@ -7,10 +7,13 @@ en Linux: nucleo Python sin dependencias externas, daemon systemd, CLI y GUI GTK
 
 - Install deps: no hay gestor de paquetes (sin `pyproject.toml`); el nucleo solo usa la
   libreria estandar. La GUI necesita `gi` (PyGObject) del sistema.
-- Install service: `sudo ./scripts/install.sh` (unidad systemd + acceso en el menu;
-  `--udev` anade la regla de permisos sin root). El codigo se instala en
-  `/usr/lib/lcd-tuf` (de root) y la configuracion sigue en el home del usuario.
-  `--dry-run` enseña lo que se haria sin escribir nada y sin necesitar root
+- Install service: `sudo ./scripts/install.sh` (unidad systemd + acceso en el menu).
+  Por defecto el servicio corre **como el usuario que instala** (grupo `lcd-tuf`
+  para el dispositivo); `--root` vuelve al modo root, `--udev` anade la regla
+  para la CLI y la GUI, `--rebind-helper` instala el helper de reanudar y
+  `--dry-run` enseña lo que se haria sin escribir nada y sin necesitar root.
+  El codigo se instala en `/usr/lib/lcd-tuf` (de root) y la configuracion
+  sigue en el home del usuario
 - Start dev: `./lcd-tuf <show|daemon|gui|status|stop|doctor|init>` o `python3 -m lcdtuf <subcomando>`
 - Build: no aplica (se ejecuta desde el checkout)
 - Test: `python3 -m unittest discover -s tests -v`
@@ -72,8 +75,10 @@ en Linux: nucleo Python sin dependencias externas, daemon systemd, CLI y GUI GTK
 
 - El protocolo del panel no esta documentado por el fabricante: `docs/protocol.md` es la
   fuente de verdad y sus datos fueron verificados en hardware real
-- El servicio corre como root porque `/dev/hidraw*` lo requiere. Sin root: regla udev en
-  `/etc/udev/rules.d/70-lcd-tuf.rules`
+- El servicio corre como el usuario que instala, no como root: el panel se abre
+  con el grupo `lcd-tuf` (regla udev en `/etc/udev/rules.d/70-lcd-tuf.rules`) y
+  la unidad lo recibe como grupo suplementario. Root solo hace falta al
+  instalar y, si hace falta, para el helper que re-ata el USB al reanudar
 - El codigo que ejecuta el servicio es de root (`/usr/lib/lcd-tuf`); la configuracion
   es del usuario. El daemon nunca debe ejecutar codigo de un directorio escribible por
   un usuario sin privilegios

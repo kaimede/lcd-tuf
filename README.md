@@ -38,8 +38,25 @@ nombres de usuario en el repo: todo se deduce de donde este el proyecto).
 
 El codigo que ejecuta el servicio se instala en `/usr/lib/lcd-tuf`, propiedad
 de root; la configuracion se queda en tu home. La separacion es a proposito:
-el servicio corre como root, asi que el codigo no puede vivir en un
+aunque el servicio corra como tu usuario, el codigo no puede vivir en un
 directorio que puedas escribir tu.
+
+**El servicio no corre como root.** Se instala un grupo (`lcd-tuf`) y una
+regla udev que da el panel a ese grupo; la unidad lo recibe como grupo
+suplementario, asi que no tenes que meterte en el grupo ni cerrar sesion. Si
+en tu maquina el grupo o la regla no funcionan, puedes volver al modo
+antiguo:
+
+```bash
+sudo ./scripts/install.sh --root
+```
+
+Y si al reanudar de una suspension el panel se queda apagado (el kernel
+desata las interfaces USB), hay un helper de root que lo arregla:
+
+```bash
+sudo ./scripts/install.sh --rebind-helper
+```
 
 Para ver lo que se haria sin tocar nada (no hace falta root):
 

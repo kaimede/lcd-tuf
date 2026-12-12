@@ -349,8 +349,8 @@ class LcdDaemon:
     def _apply_socket_permissions(self) -> None:
         """Deja el socket accesible solo por el usuario configurado.
 
-        Si no se puede resolver el usuario, el socket se queda en 0600
-        (solo root). Nunca 0666: el daemon corre como root, y un socket
+        Si no se puede resolver el usuario, el socket se queda en 0600.
+        Nunca 0666: el daemon corre como root en el modo root, y un socket
         escribible por cualquiera permite reconfigurar el panel, pausar el
         envio o apagar el servicio.
         """
@@ -371,9 +371,14 @@ class LcdDaemon:
             os.chmod(self.socket_path, 0o600)
         except OSError:
             pass
-        self.log("El socket de control queda solo para root: configura "
-                 "[daemon].control_user para que la GUI pueda conectarse",
-                 "warn")
+        if os.geteuid() == 0:
+            self.log("El socket de control queda solo para root: configura "
+                     "[daemon].control_user para que la GUI pueda conectarse",
+                     "warn")
+        else:
+            self.log("El socket de control queda solo para el usuario del "
+                     "servicio: configura [daemon].control_user si la GUI "
+                     "no puede conectarse", "warn")
 
     def _accept_loop(self) -> None:
         while not self._stop.is_set() and self._server is not None:

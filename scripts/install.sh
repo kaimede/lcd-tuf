@@ -5,11 +5,20 @@
 # systemd (/etc/systemd/system, ~/.local/share/applications) y detecto el
 # interprete de Python y el usuario destino.
 #
-#   sudo ./scripts/install.sh [--udev] [--dry-run]
+#   sudo ./scripts/install.sh [--root] [--udev] [--dry-run] [--rebind-helper]
 #
-# --udev     Ademas instala la regla udev para poder usar el dispositivo sin
-#            root (el servicio sigue usando root, asi que es opcional).
-# --dry-run  Muestra lo que se haria y no escribe nada. No necesita root.
+# Por defecto el servicio corre como el usuario que instala (sin root): el
+# dispositivo se abre con una regla udev que lo da a un grupo dedicado.
+#
+# --root           El servicio corre como root (el modo antiguo). Util si el
+#                  grupo o la regla udev no funcionan en tu maquina.
+# --udev           Ademas instala la regla udev para que la CLI y la GUI
+#                  puedan tocar el dispositivo (en el modo usuario ya se
+#                  instala, porque sin ella el daemon no abre el panel).
+# --dry-run        Muestra lo que se haria y no escribe nada. No necesita root.
+# --rebind-helper  Instala el helper de root que re-ata el USB al reanudar.
+#                  Solo si lo necesitas: primero comprueba si el kernel ya
+#                  lo hace (el daemon lo avisa en el journal).
 #
 # El codigo del servicio se instala en una ruta de root (LCD_TUF_LIBDIR, por
 # defecto /usr/lib/lcd-tuf) y la configuracion sigue en el home del usuario
@@ -23,13 +32,22 @@ LIBDIR="${LCD_TUF_LIBDIR:-/usr/lib/lcd-tuf}"
 CONFIG="${LCD_TUF_CONFIG:-$REPO/config.toml}"
 INSTALL_UDEV=0
 DRY_RUN=0
+SERVICE_MODE=usuario
+REBIND_HELPER=0
+# Grupo con acceso al dispositivo HID. El servicio lo recibe como grupo
+# suplementario, asi que el usuario no tiene que pertenecer a el.
+SERVICE_GROUP=lcd-tuf
+SYSUSERS_FILE=/usr/lib/sysusers.d/lcd-tuf.conf
+SLEEP_HELPER=/usr/lib/systemd/system-sleep/50-lcd-tuf-rebind
 
 for arg in "$@"; do
     case "$arg" in
         --udev) INSTALL_UDEV=1 ;;
         --dry-run) DRY_RUN=1 ;;
+        --root) SERVICE_MODE=root ;;
+        --rebind-helper) REBIND_HELPER=1 ;;
         -h|--help)
-            sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -207,6 +225,21 @@ render_plantilla_como_usuario() {
 }
 
 # ----------------------------------------------------------------------
+# Valores de la unidad segun el modo
+# ----------------------------------------------------------------------
+# En modo usuario el servicio corre como el usuario que instala y recibe el
+# grupo del dispositivo como grupo suplementario: asi el daemon abre el
+# panel sin ser root y sin meter al usuario en el grupo a mano.
+if [[ "$SERVICE_MODE" == "root" ]]; then
+    USER_DIRECTIVES=""
+    RUNTIME_DIR_MODE="0755"
+else
+    USER_DIRECTIVES="User=$RUN_USER
+SupplementaryGroups=$SERVICE_GROUP"
+    RUNTIME_DIR_MODE="0700"
+fi
+
+# ----------------------------------------------------------------------
 # Modo dry-run: se enseña lo que se haria y no se escribe nada
 # ----------------------------------------------------------------------
 if [[ $DRY_RUN -eq 1 ]]; then
@@ -220,10 +253,14 @@ if [[ $DRY_RUN -eq 1 ]]; then
     echo "  Lanzador de menu:  $DESKTOP"
     echo "  Regla udev:        $UDEV_RULE"
     echo "  Usuario destino:   $RUN_USER"
+    echo "  Modo del servicio: $SERVICE_MODE"
+    echo "  Grupo del panel:   $SERVICE_GROUP"
     echo
     echo "-- Unidad systemd --"
     render_plantilla "$REPO/systemd/lcd-tuf.service" - \
-        LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG"
+        LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG" \
+        USER_DIRECTIVES="$USER_DIRECTIVES" \
+        RUNTIME_DIR_MODE="$RUNTIME_DIR_MODE"
     echo
     echo "-- Comando $WRAPPER --"
     printf '%s\n' "$WRAPPER_TEMPLATE_TEXT" \
@@ -254,19 +291,62 @@ run_as_user env "PYTHONPATH=$REPO" "$PYTHON_BIN" -m lcdtuf \
 # puede vivir en un directorio que pueda escribir un usuario: si no, escribir
 # un .py ahi es ejecucion de codigo como root en el siguiente reinicio.
 echo "Instalando el codigo en $LIBDIR"
+TMP_RENDER="$(run_as_user mktemp -d)"
+trap 'rm -rf "$TMP_RENDER"' EXIT
 install -d -m 755 -o root -g root "$LIBDIR"
 install -d -m 755 -o root -g root "$LIBDIR/lcdtuf"
 install -m 644 -o root -g root "$REPO"/lcdtuf/*.py "$LIBDIR/lcdtuf/"
 
 # ----------------------------------------------------------------------
+# Grupo y regla udev: acceso al panel sin root
+# ----------------------------------------------------------------------
+# El grupo lo crea systemd-sysusers (idempotente). El servicio lo recibe
+# como grupo suplementario, de modo que el usuario no tiene que pertenecer
+# a el ni cerrar sesion.
+if [[ "$SERVICE_MODE" != "root" || $INSTALL_UDEV -eq 1 ]]; then
+    echo "Preparando el grupo $SERVICE_GROUP y la regla udev"
+    install -d -m 755 "$(dirname "$SYSUSERS_FILE")"
+    printf 'g %s -\n' "$SERVICE_GROUP" > "$SYSUSERS_FILE"
+    chmod 644 "$SYSUSERS_FILE"
+    if command -v systemd-sysusers >/dev/null 2>&1; then
+        systemd-sysusers "$SYSUSERS_FILE" || true
+    fi
+    if ! getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
+        groupadd --system "$SERVICE_GROUP" || true
+    fi
+    printf 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1c7b", MODE="0660", GROUP="%s", TAG+="uaccess"\n' \
+        "$SERVICE_GROUP" > "$UDEV_RULE"
+    chmod 644 "$UDEV_RULE"
+    udevadm control --reload-rules || true
+    udevadm trigger || true
+    echo "Regla udev instalada en $UDEV_RULE"
+fi
+
+# ----------------------------------------------------------------------
+# Helper de reanudar (opcional)
+# ----------------------------------------------------------------------
+# El re-atar el USB escribe en /sys: solo root puede. Si el kernel sigue
+# desatando las interfaces al suspender, este helper lo resuelve al
+# reanudar, como root y durante unos milisegundos.
+if [[ $REBIND_HELPER -eq 1 ]]; then
+    echo "Instalando el helper de reanudar en $SLEEP_HELPER"
+    install -d -m 755 "$(dirname "$SLEEP_HELPER")"
+    printf '%s\n' "$(cat "$REPO/scripts/system-sleep-rebind.sh")" \
+        > "$TMP_RENDER/rebind.sh"
+    render_plantilla_como_usuario "$TMP_RENDER/rebind.sh" \
+        "$TMP_RENDER/rebind-final.sh" LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN"
+    install -m 755 "$TMP_RENDER/rebind-final.sh" "$SLEEP_HELPER"
+fi
+
+# ----------------------------------------------------------------------
 # Unidad systemd
 # ----------------------------------------------------------------------
 echo "Instalando el servicio systemd en $UNIT"
-TMP_RENDER="$(run_as_user mktemp -d)"
-trap 'rm -rf "$TMP_RENDER"' EXIT
 render_plantilla_como_usuario "$REPO/systemd/lcd-tuf.service" \
     "$TMP_RENDER/lcd-tuf.service" \
-    LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG"
+    LIBDIR="$LIBDIR" PYTHON="$PYTHON_BIN" CONFIG="$CONFIG" \
+    USER_DIRECTIVES="$USER_DIRECTIVES" \
+    RUNTIME_DIR_MODE="$RUNTIME_DIR_MODE"
 install -m 644 -o root -g root "$TMP_RENDER/lcd-tuf.service" "$UNIT"
 
 systemctl daemon-reload
@@ -341,15 +421,6 @@ echo "Icono instalado (lcd-tuf)"
 # ----------------------------------------------------------------------
 # Regla udev (opcional)
 # ----------------------------------------------------------------------
-if [[ $INSTALL_UDEV -eq 1 ]]; then
-    echo 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1c7b", TAG+="uaccess"' \
-        > "$UDEV_RULE"
-    chmod 644 "$UDEV_RULE"
-    udevadm control --reload-rules
-    udevadm trigger
-    echo "Regla udev instalada en $UDEV_RULE"
-fi
-
 echo
 echo "Listo. Comandos utiles:"
 echo "  systemctl status lcd-tuf"

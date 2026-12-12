@@ -967,6 +967,62 @@ class TestInstalador(unittest.TestCase):
             self.assertNotIn("bad unit file setting", salida)
             self.assertNotIn("fatal error", salida)
 
+    def test_la_unidad_en_modo_usuario_lleva_usuario_y_grupo(self):
+        """Sin root: el servicio corre como el usuario y con el grupo."""
+        with tempfile.TemporaryDirectory() as tmp:
+            unidad = self._render(
+                REPO / "systemd" / "lcd-tuf.service",
+                {"LIBDIR": "/usr/lib/lcd-tuf", "PYTHON": "/usr/bin/python3",
+                 "CONFIG": "/home/usuario/config.toml",
+                 "USER_DIRECTIVES": "User=luis\nSupplementaryGroups=lcd-tuf",
+                 "RUNTIME_DIR_MODE": "0700"},
+                tmp,
+            )
+            self.assertIn("User=luis", unidad)
+            self.assertIn("SupplementaryGroups=lcd-tuf", unidad)
+            self.assertIn("RuntimeDirectoryMode=0700", unidad)
+
+    def test_la_unidad_en_modo_root_no_lleva_usuario(self):
+        """El modo root es el escape hatch: la unidad va sin User=."""
+        with tempfile.TemporaryDirectory() as tmp:
+            unidad = self._render(
+                REPO / "systemd" / "lcd-tuf.service",
+                {"LIBDIR": "/usr/lib/lcd-tuf", "PYTHON": "/usr/bin/python3",
+                 "CONFIG": "/home/usuario/config.toml",
+                 "USER_DIRECTIVES": "", "RUNTIME_DIR_MODE": "0755"},
+                tmp,
+            )
+            self.assertNotIn("User=", unidad)
+            self.assertNotIn("SupplementaryGroups=", unidad)
+            self.assertIn("RuntimeDirectoryMode=0755", unidad)
+
+    def test_el_instalador_prepara_el_grupo_y_la_regla_udev(self):
+        instalador = (REPO / "scripts" / "install.sh").read_text(
+            encoding="utf-8")
+        # El grupo se crea con sysusers (idempotente) y la regla da el
+        # dispositivo a ese grupo, no solo a la sesion activa.
+        self.assertIn("lcd-tuf", instalador)
+        self.assertIn("sysusers.d", instalador)
+        self.assertIn('MODE="0660"', instalador)
+        self.assertIn('GROUP="%s"', instalador)
+
+    def test_el_rebind_avisa_que_necesita_root(self):
+        import os
+
+        from lcdtuf import cli
+
+        codigo = cli.main(["rebind"])
+        if os.geteuid() == 0:
+            self.assertEqual(codigo, 0)
+        else:
+            self.assertEqual(codigo, 1)
+
+    def test_el_helper_de_reanudar_usa_el_codigo_instalado(self):
+        helper = (REPO / "scripts" / "system-sleep-rebind.sh").read_text(
+            encoding="utf-8")
+        self.assertIn("__LIBDIR__", helper)
+        self.assertIn("-m lcdtuf rebind", helper)
+
     def test_la_unidad_se_puede_habilitar_en_el_arranque(self):
         """Sin [Install], el servicio no arranca solo tras el arranque."""
         unidad = (REPO / "systemd" / "lcd-tuf.service").read_text(

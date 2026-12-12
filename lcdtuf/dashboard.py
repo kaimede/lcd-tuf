@@ -102,6 +102,11 @@ def _fmt_percent(value) -> str:
     return f"{value:.0f}%" if value is not None else "--%"
 
 
+# Muestreador propio de la tarjeta: separado del global para que
+# el estado y la tarjeta no se pisen las muestras.
+_cpu_sampler = sensors.CpuSampler()
+
+
 def render_temps_card(size: int = 320, extra: dict | None = None,
                        unit: str = "celsius", time_format: str = "24h") -> "object":
     """Tarjeta 320x320 con CPU/GPU/NVMe, uso de CPU, memoria y hora."""
@@ -115,7 +120,7 @@ def render_temps_card(size: int = 320, extra: dict | None = None,
     nvme = temps.get("nvme")
     cpu_usage = extra.get("cpu_usage")
     if cpu_usage is None:
-        cpu_usage = sensors.read_cpu_usage()
+        cpu_usage = _cpu_sampler.read()
     memory = extra.get("memory")
     if memory is None:
         memory = sensors.read_memory()
@@ -177,7 +182,7 @@ def overlay_temps(base_image, extra: dict | None = None,
     nvme = temps.get("nvme")
     cpu_usage = extra.get("cpu_usage")
     if cpu_usage is None:
-        cpu_usage = sensors.read_cpu_usage()
+        cpu_usage = _cpu_sampler.read()
 
     parts = [
         f"CPU {_fmt_temp_short(cpu, unit)}",

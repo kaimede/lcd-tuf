@@ -37,6 +37,7 @@ def source_size(path: Path) -> tuple[int, int] | None:
             ],
             capture_output=True,
             text=True,
+            timeout=imaging.FFPROBE_TIMEOUT,
         )
         for line in result.stdout.strip().splitlines():
             partes = line.strip().split("x")

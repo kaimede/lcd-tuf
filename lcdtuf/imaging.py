@@ -22,6 +22,12 @@ FFPROBE = shutil.which("ffprobe")
 MIN_FRAME_DELAY = 0.05
 MAX_FRAME_DELAY = 2.0
 
+# Tope de las llamadas a ffmpeg: un proceso colgado bloquearia el motor
+# con el lock tomado y la pantalla se apagaria sin dejar rastro.
+FFMPEG_TIMEOUT = 30
+FFPROBE_TIMEOUT = 30
+GIF_TIMEOUT = 120
+
 # ffmpeg verificado en esta unidad (docs/protocol.md).
 # Solo se vary -q:v: el resto (mjpeg, yuvj420p, huffman default) es lo que
 # hace que el firmware acepte el JPEG.
@@ -60,27 +66,36 @@ _QUALITY_CACHE: dict[str, int] = {}
 _ANNOUNCED: set[int] = set()
 
 
-def _quality_key(output_path: Path, rotate_degrees: int) -> str:
+def _quality_key(input_path: Path, rotate_degrees: int,
+                 quality_key: str | None = None) -> str:
     """Clave del cache de calidad.
 
-    Se usa la ruta de salida (estable por modo) y no la de entrada: en el
-    modo overlay el PNG de entrada se regenera en cada ciclo, asi que su
-    mtime cambiaria y el cache no serviria de nada.
+    La clave es el origen logico del contenido (por ejemplo, el GIF del
+    que salen todos los cuadros), no el fichero de salida: en el modo
+    GIF cada cuadro tiene el suyo, y con la salida como clave la
+    escalera de calidad se recorreria entera para cada cuadro.
     """
-    return f"{output_path}|{rotate_degrees}"
+    if quality_key:
+        return f"{quality_key}|{rotate_degrees}"
+    return f"{input_path}|{rotate_degrees}"
 
 
-def convert_image(input_path: Path, output_path: Path, rotate_degrees: int = 0) -> Path:
+def convert_image(input_path: Path, output_path: Path, rotate_degrees: int = 0,
+                  quality_key: str | None = None) -> Path:
     """Convierte cualquier imagen a JPEG 320x320 compatible.
 
     El LCD solo admite 39 chunks (~39 KB). Las imagenes con mucho detalle
     (fotos, wallpapers) se salen de ese limite con la calidad por defecto,
     asi que se va bajando la calidad hasta que el JPEG quepa.
+
+    `quality_key` identifica el origen logico del contenido: todos los
+    cuadros de un GIF comparten clave, asi que la escalera se recorre una
+    sola vez.
     """
     output_path = Path(output_path)
     if FFMPEG:
         limite = MAX_CHUNKS * PAYLOAD_LEN
-        clave = _quality_key(output_path, rotate_degrees)
+        clave = _quality_key(input_path, rotate_degrees, quality_key)
         cacheada = _QUALITY_CACHE.get(clave)
         escalera = list(QUALITY_LADDER)
         if cacheada and cacheada in escalera:
@@ -99,7 +114,13 @@ def convert_image(input_path: Path, output_path: Path, rotate_degrees: int = 0) 
                 "-q:v", str(calidad),
                 str(output_path),
             ]
-            result = subprocess.run(cmd, capture_output=True)
+            try:
+                result = subprocess.run(cmd, capture_output=True,
+                                        timeout=FFMPEG_TIMEOUT)
+            except subprocess.TimeoutExpired as exc:
+                raise ImageError(
+                    f"ffmpeg no termino en {FFMPEG_TIMEOUT} s: "
+                    f"{input_path.name}") from exc
             if result.returncode != 0:
                 stderr = result.stderr.decode("utf-8", "replace").strip()
                 raise ImageError(f"ffmpeg fallo ({result.returncode}): {stderr[-500:]}")
@@ -134,18 +155,14 @@ def _convert_with_pillow(input_path: Path, output_path: Path,
                 return output_path
     raise ImageError("La imagen no cabe en el LCD")
 
-    from PIL import Image
 
-    with Image.open(input_path) as im:
-        im = im.convert("RGB")
-        if rotate_degrees:
-            im = im.rotate(-rotate_degrees, expand=True)
-        im = im.resize((320, 320), Image.LANCZOS)
-        im.save(output_path, format="JPEG", quality=88, subsampling=2)
-    return output_path
+def frame_timestamps(input_path: Path) -> list[float | None]:
+    """Instante de cada cuadro; None si ffprobe no lo da.
 
-
-def frame_timestamps(input_path: Path) -> list[float]:
+    Los pts que no se pueden interpretar se conservan como None: si se
+    saltan, los delays dejan de corresponder a los cuadros y el GIF se
+    reproduce con duraciones equivocadas.
+    """
     if not FFPROBE:
         return []
     result = subprocess.run(
@@ -156,15 +173,16 @@ def frame_timestamps(input_path: Path) -> list[float]:
         ],
         capture_output=True,
         text=True,
+        timeout=FFPROBE_TIMEOUT,
     )
-    times = []
+    times: list[float | None] = []
     for line in result.stdout.strip().splitlines():
         if not line:
             continue
         try:
             times.append(float(line))
         except ValueError:
-            pass
+            times.append(None)
     return times
 
 
@@ -173,15 +191,20 @@ def frame_delays(input_path: Path) -> list[float]:
     pts = frame_timestamps(input_path)
     if len(pts) <= 1:
         return []
-    delays = []
+    delays: list[float | None] = []
     for i in range(len(pts) - 1):
+        if pts[i] is None or pts[i + 1] is None:
+            delays.append(None)
+            continue
         delay = pts[i + 1] - pts[i]
         if delay <= 0:
             delay = MIN_FRAME_DELAY
         delays.append(max(MIN_FRAME_DELAY, min(delay, MAX_FRAME_DELAY)))
-    avg = sum(delays) / len(delays) if len(delays) > 1 else MIN_FRAME_DELAY
-    delays.append(max(MIN_FRAME_DELAY, min(avg, MAX_FRAME_DELAY)))
-    return delays
+    conocidos = [d for d in delays if d is not None]
+    media = (sum(conocidos) / len(conocidos) if conocidos else MIN_FRAME_DELAY)
+    rellenados = [d if d is not None else media for d in delays]
+    rellenados.append(max(MIN_FRAME_DELAY, min(media, MAX_FRAME_DELAY)))
+    return rellenados
 
 
 def extract_gif_frames(input_path: Path, tmp_dir: Path,
@@ -198,20 +221,39 @@ def extract_gif_frames(input_path: Path, tmp_dir: Path,
         except OSError:
             pass
     if FFMPEG:
-        subprocess.run(
-            [
-                FFMPEG, "-y", "-i", str(input_path),
-                "-vf", _rotate_filter(rotate_degrees),
-                *JPEG_ARGS,
-                str(tmp_dir / "frame_%04d.jpg"),
-            ],
-            check=True,
-            capture_output=True,
-        )
+        # El directorio de salida puede no existir: ffmpeg falla entonces
+        # con un error que no explica nada.
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.run(
+                [
+                    FFMPEG, "-y", "-i", str(input_path),
+                    "-vf", _rotate_filter(rotate_degrees),
+                    *JPEG_ARGS,
+                    str(tmp_dir / "frame_%04d.jpg"),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=GIF_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ImageError(
+                f"ffmpeg no termino de extraer el GIF en {GIF_TIMEOUT} s"
+            ) from exc
+        except subprocess.CalledProcessError as exc:
+            cola = (exc.stderr or b"").decode("utf-8", "replace").strip()
+            raise ImageError(
+                f"ffmpeg fallo al extraer el GIF: {cola[-500:]}"
+            ) from exc
         frames = sorted(tmp_dir.glob("frame_*.jpg"))
         delays = frame_delays(input_path)
-        if len(frames) != len(delays):
-            delays = [MAX_FRAME_DELAY] * len(frames)
+        if len(delays) != len(frames):
+            # Los delays no cuadran con los cuadros: se avisa en vez de
+            # dejar el GIF entero a 2 s por cuadro sin decir nada.
+            print(f"El GIF tiene {len(frames)} cuadros y {len(delays)} "
+                  "duraciones: se usan duraciones por defecto")
+            delays = (list(delays) + [MAX_FRAME_DELAY] * len(frames))
+            delays = delays[:len(frames)]
         return list(zip(frames, delays))
 
     from PIL import Image

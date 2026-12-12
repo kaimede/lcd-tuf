@@ -1,5 +1,8 @@
 """Interfaz de linea de comandos de lcd-tuf."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import argparse
@@ -9,7 +12,6 @@ import os
 import signal
 import sys
 import threading
-import time
 from pathlib import Path
 
 from . import config as config_mod
@@ -80,7 +82,7 @@ def _build_config(args, config_path: Path) -> dict:
 def cmd_show(args) -> int:
     config_path = find_config(args.config)
     config = _build_config(args, config_path)
-    problems = config_mod.validate_config(config)
+    problems = config_mod.validate_config(config, config_path)
     if problems:
         for problem in problems:
             print(f"Error: {problem}", file=sys.stderr)
@@ -180,13 +182,7 @@ def _portable_path(path: Path, base: Path) -> str:
 
     Asi el TOML sigue siendo valido si el repositorio se mueve de sitio.
     """
-    try:
-        relative = os.path.relpath(path, base)
-    except ValueError:
-        return str(path)
-    if relative.startswith(".."):
-        return str(path)
-    return relative if relative.startswith(".") else f"./{relative}"
+    return config_mod.portable_path(path, base)
 
 
 
@@ -291,6 +287,37 @@ def _check_gui_stack() -> str:
         return f"NO DISPONIBLE ({exc})"
 
 
+def _device_group(node: Path) -> str:
+    """Grupo con acceso al nodo del dispositivo (vacio si no hay)."""
+    try:
+        import grp
+
+        return grp.getgrgid(os.stat(str(node)).st_gid).gr_name
+    except (ImportError, KeyError, OSError):
+        return ""
+
+
+def cmd_rebind(args) -> int:
+    """Re-ata las interfaces HID del refrigerador al driver usbhid.
+
+    Solo hace falta tras una suspension, y solo root puede escribir en
+    /sys. El helper de systemd lo llama al reanudar.
+    """
+    from .protocol import rebind_usbhid
+
+    config = config_mod.load_config(find_config(args.config))
+    device = config["device"]
+    atadas = rebind_usbhid(int(device["vendor_id"]), int(device["product_id"]))
+    if atadas:
+        print(f"Interfaces re-atadas: {', '.join(atadas)}")
+        return 0
+    if os.geteuid() != 0:
+        print("No se ha re-atado nada: hace falta root para escribir en /sys")
+        return 1
+    print("No habia interfaces que re-atar")
+    return 0
+
+
 def cmd_doctor(args) -> int:
     from . import imaging
     from .protocol import find_devices
@@ -333,12 +360,17 @@ def cmd_doctor(args) -> int:
     if daemon_status and daemon_status.get("connected"):
         print(f"Dispositivo: init={daemon_status.get('init_node')} "
               f"bulk={daemon_status.get('bulk_node')}")
-        print("Permisos:    OK (el servicio accede como root)")
+        # En modo usuario el daemon abre el panel con el grupo del
+        # dispositivo, no con root.
+        print("Permisos:    OK (el servicio tiene el dispositivo abierto)")
     elif init_node and bulk_node:
         print(f"Dispositivo: init={init_node} bulk={bulk_node}")
         readable = os.access(str(init_node), os.R_OK | os.W_OK)
+        grupo = _device_group(init_node)
+        print(f"Grupo:       {grupo or 'sin grupo de acceso'}")
         if not readable:
-            print("Permisos:    SIN ACCESO (usa sudo o instala la regla udev)")
+            print("Permisos:    SIN ACCESO (instala la regla udev con "
+                  "scripts/install.sh)")
             ok = False
         else:
             print("Permisos:    OK")
@@ -415,6 +447,12 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="Comprueba el entorno y el dispositivo")
     doctor.set_defaults(func=cmd_doctor)
 
+    rebind = sub.add_parser(
+        "rebind",
+        help="Re-ata las interfaces USB del panel (necesita root)",
+    )
+    rebind.set_defaults(func=cmd_rebind)
+
     init = sub.add_parser(
         "init",
         help="Prepara la configuracion para esta maquina",
@@ -428,9 +466,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def legacy_main(argv: list[str] | None = None) -> int:
     """Parser antiguo de lcd-show.py, compatible con los flags del README."""
-
-# Copyright (C) 2026 Luis
-# SPDX-License-Identifier: AGPL-3.0-or-later
     parser = argparse.ArgumentParser(
         prog="lcd-show.py",
         description="Show an image on the ASUS LCD cooler (modo legacy)",
@@ -512,7 +547,13 @@ def legacy_main(argv: list[str] | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ValueError as exc:
+        # Un TOML que no parsea no es un fallo del programa: es un
+        # problema del fichero, y hay que decirlo sin traceback.
+        print(f"Error de configuracion: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

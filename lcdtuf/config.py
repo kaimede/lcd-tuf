@@ -1,5 +1,8 @@
 """Carga y guardado de la configuracion TOML."""
 
+# Copyright (C) 2026 Luis
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 from __future__ import annotations
 
 import os
@@ -11,9 +14,6 @@ DEFAULT_CONFIG_NAME = "config.toml"
 
 class HexInt(int):
     """Entero que se escribe en TOML como 0x...."""
-
-# Copyright (C) 2026 Luis
-# SPDX-License-Identifier: AGPL-3.0-or-later
 
 
 DEFAULTS: dict = {
@@ -57,6 +57,81 @@ DEFAULTS: dict = {
 }
 
 MODES = ("image", "gif", "temps", "overlay")
+
+# Claves que el daemon acepta. Lo que llega por el socket de control se
+# valida contra esta lista: si no, un cliente podria escribir secciones
+# nuevas en el TOML (inyeccion de tablas) o tocar claves que nadie espera.
+TOP_LEVEL_SCALARS = ("basedir",)
+
+KNOWN_SECTIONS: dict[str, tuple[str, ...]] = {
+    "basedir": (),
+    "device": ("vendor_id", "product_id", "interface_init", "interface_bulk"),
+    "source": ("path", "rotate_degrees"),
+    "display": ("mode", "interval_ms", "refresh_interval_ms", "overlay_temps",
+                "raw", "brightness"),
+    "dashboard": ("time_format", "temperature_unit"),
+    "refresh": ("ack_timeout_ms", "retry_delay_ms",
+                "reload_check_interval_ms"),
+    "daemon": ("socket_path", "preview_path", "runtime_dir", "control_user"),
+    "logging": ("level", "color"),
+}
+
+
+def portable_path(path: Path | str, base: Path | str) -> str:
+    """Ruta relativa al directorio de la configuracion si se puede.
+
+    Asi el TOML sigue siendo valido si el repositorio se mueve de sitio.
+    """
+    try:
+        relative = os.path.relpath(str(path), str(base))
+    except ValueError:
+        return str(path)
+    if relative.startswith(".."):
+        return str(path)
+    return relative if relative.startswith(".") else f"./{relative}"
+
+
+def diff_config(old: dict, new: dict) -> dict:
+    """Subconjunto de `new` con las claves cuyo valor ha cambiado.
+
+    Se usa para enviar al daemon (o guardar en el TOML) solo lo que el
+    usuario ha tocado. Enviar la configuracion entera pierde las
+    ediciones que se hicieron a mano en el TOML.
+    """
+    result: dict = {}
+    for key, value in new.items():
+        before = old.get(key)
+        if isinstance(value, dict) and isinstance(before, dict):
+            sub = diff_config(before, value)
+            if sub:
+                result[key] = sub
+        elif key not in old or value != before:
+            result[key] = value
+    return result
+
+
+def validate_config_keys(payload: dict) -> list[str]:
+    """Comprueba que el payload solo trae secciones y claves conocidas."""
+    problems: list[str] = []
+    if not isinstance(payload, dict):
+        return ["La configuracion recibida no es un diccionario"]
+    for section, value in payload.items():
+        if section in TOP_LEVEL_SCALARS:
+            if not isinstance(value, str):
+                problems.append(f"{section} debe ser un texto")
+            continue
+        if section not in KNOWN_SECTIONS:
+            problems.append(f"Seccion desconocida: {section}")
+            continue
+        if not isinstance(value, dict):
+            # Una seccion que no es una tabla no se puede fusionar: dejaria
+            # el TOML con una clave suelta en lugar de una tabla.
+            problems.append(f"La seccion [{section}] no es una tabla")
+            continue
+        for key in value:
+            if key not in KNOWN_SECTIONS[section]:
+                problems.append(f"Clave desconocida en [{section}]: {key}")
+    return problems
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -132,29 +207,65 @@ def _fmt_scalar(value) -> str:
         return str(value)
     if isinstance(value, float):
         return repr(value)
-    text = str(value)
-    text = text.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{text}"'
+    return _fmt_string(str(value))
 
 
-def _emit_table(data: dict, prefix: str, lines: list[str]) -> None:
+def _fmt_string(text: str) -> str:
+    """Cadena TOML entre comillas, con los saltos de linea escapados.
+
+    Sin escapar, una cadena con "\\n" inyecta cabeceras de tabla en el
+    fichero y deja el TOML corrupto. Los demas caracteres de control se
+    escapan tambien: el parser los rechaza y el TOML se quedaria roto.
+    """
+    salida: list[str] = []
+    for char in text:
+        if char == "\\":
+            salida.append("\\\\")
+        elif char == '"':
+            salida.append('\\"')
+        elif char == "\n":
+            salida.append("\\n")
+        elif char == "\r":
+            salida.append("\\r")
+        elif char == "\t":
+            salida.append("\\t")
+        elif ord(char) < 0x20 or ord(char) == 0x7F:
+            salida.append(f"\\u{ord(char):04x}")
+        else:
+            salida.append(char)
+    return '"' + "".join(salida) + '"'
+
+
+def _fmt_key(key: str) -> str:
+    """Clave TOML: sin comillas si es simple, entre comillas si no.
+
+    Una clave con un punto crea una tabla anidada y una con un salto de
+    linea rompe el fichero: por eso se entrecomilla todo lo que no sea
+    [A-Za-z0-9_-].
+    """
+    text = str(key)
+    if text and all(c.isascii() and (c.isalnum() or c in "-_") for c in text):
+        return text
+    return _fmt_string(text)
+
+
+def _emit_table(data: dict, prefix: list[str], lines: list[str]) -> None:
     scalars = {k: v for k, v in data.items() if not isinstance(v, dict)}
     tables = {k: v for k, v in data.items() if isinstance(v, dict)}
     if prefix:
-        lines.append(f"[{prefix}]")
+        lines.append("[" + ".".join(_fmt_key(p) for p in prefix) + "]")
     for key, value in scalars.items():
-        lines.append(f"{key} = {_fmt_scalar(value)}")
+        lines.append(f"{_fmt_key(key)} = {_fmt_scalar(value)}")
     if scalars:
         lines.append("")
     for key, value in tables.items():
-        name = f"{prefix}.{key}" if prefix else key
-        _emit_table(value, name, lines)
+        _emit_table(value, prefix + [key], lines)
 
 
 def dumps_toml(data: dict) -> str:
     """Serializa un dict plano de tablas a TOML (subconjunto soportado)."""
     lines: list[str] = []
-    _emit_table(data, "", lines)
+    _emit_table(data, [], lines)
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -228,7 +339,8 @@ def save_config(path: Path | str, config: dict) -> Path:
     return path
 
 
-def validate_config(config: dict) -> list[str]:
+def validate_config(config: dict,
+                    config_path: Path | str | None = None) -> list[str]:
     """Devuelve una lista de problemas detectados en la configuracion."""
     problems: list[str] = []
     mode = config["display"]["mode"]
@@ -244,4 +356,27 @@ def validate_config(config: dict) -> list[str]:
     brightness = config["display"].get("brightness", 100)
     if not isinstance(brightness, int) or not (0 <= brightness <= 100):
         problems.append(f"brightness invalido: {brightness} (usa 0-100)")
+    dashboard = config.get("dashboard", {}) or {}
+    time_format = str(dashboard.get("time_format", "24h")).lower()
+    if time_format not in ("24h", "12h"):
+        problems.append(f"time_format invalido: {time_format} (usa 24h o 12h)")
+    unit = str(dashboard.get("temperature_unit", "celsius")).lower()
+    if unit not in ("celsius", "fahrenheit"):
+        problems.append(
+            f"temperature_unit invalido: {unit} (usa celsius o fahrenheit)")
+    # El modo y el fichero tienen que contar la misma historia: un GIF
+    # enviado como imagen estatica no se anima, y una foto enviada como
+    # GIF no tiene cuadros. Solo se avisa si el fichero existe de verdad:
+    # sin la ruta del TOML no se puede saber que hay en esa ruta.
+    if config_path is not None:
+        try:
+            source = resolve_source_path(config, config_path)
+        except (OSError, ValueError):
+            source = None
+        if source is not None and source.exists():
+            suffix = source.suffix.lower()
+            if suffix == ".gif" and mode != "gif":
+                problems.append('La fuente es un GIF: usa mode = "gif"')
+            if suffix in (".png", ".jpg", ".jpeg") and mode == "gif":
+                problems.append('La fuente no es un GIF: usa mode = "image"')
     return problems

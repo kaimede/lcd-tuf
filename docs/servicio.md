@@ -177,7 +177,28 @@ Semantica:
 - `daemon.control_user` decide quien puede hablar con el socket de control.
   Si se deja vacio, el daemon deduce el usuario del propietario del propio
   `config.toml` (asi el mismo repositorio sirve en cualquier maquina); si
-  tampoco hay un usuario util, el socket queda accesible para cualquiera
+  tampoco hay un usuario util, el socket se queda en 0600, nunca accesible
+  para cualquiera
+
+## Con que usuario corre
+
+Por defecto **el daemon corre como el usuario que instala**, no como root:
+
+- El acceso al panel (`/dev/hidraw*`) viene de una regla udev que da el
+  dispositivo al grupo `lcd-tuf`; la unidad declara ese grupo como
+  suplementario, asi que el usuario no tiene que pertenecer a el ni cerrar
+  sesion.
+- El codigo del servicio vive en `/usr/lib/lcd-tuf`, propiedad de root: el
+  daemon no ejecuta nada que un usuario pueda escribir.
+- La configuracion sigue en el home del usuario, y la escribe el propio
+  daemon (que corre como el usuario) cuando la GUI manda un `apply`.
+
+Lo unico que queda como root es la instalacion (copiar el codigo, crear el
+grupo, escribir la regla udev y la unidad) y, si hace falta, un helper de
+root que re-ata el USB al reanudar de una suspension.
+
+El modo root se conserva con `scripts/install.sh --root`, para las maquinas
+donde el grupo o la regla udev no funcionen.
 
 El daemon **reloada solo** el TOML (comprobando cada
 `refresh.reload_check_interval_ms`) y aplica en caliente los cambios de

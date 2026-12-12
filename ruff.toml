@@ -1,0 +1,16 @@
+# Configuracion de ruff (linter). Se ejecuta en CI: ver
+# .github/workflows/tests.yml.
+#
+# El nucleo solo usa la libreria estandar y el nucleo del proyecto no
+# importa la GUI: las reglas de importacion se dejan fuera a proposito.
+
+line-length = 95
+target-version = "py311"
+
+[lint]
+select = ["E4", "E5", "E7", "E9", "F"]
+
+[lint.per-file-ignores]
+# Los tests importan modulos dentro de las pruebas para comprobar que
+# estan disponibles.
+"tests/*" = ["F401"]

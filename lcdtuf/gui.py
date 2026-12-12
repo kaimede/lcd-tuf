@@ -821,7 +821,10 @@ class LcdApplication(Adw.Application):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.config_path = Path(config_path)
-        self.set_icon_name(APP_ICON)
+        # El icono NO se pone aqui: Adw.Application no tiene set_icon_name
+        # (ni la propiedad icon-name), asi que la llamada reventaba al
+        # arrancar la GUI. El icono lo pone la ventana, y el lanzador del
+        # menu lo trae en su Icon=.
 
     def do_activate(self) -> None:
         window = LcdWindow(self, self.config_path)

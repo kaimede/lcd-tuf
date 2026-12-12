@@ -1086,6 +1086,21 @@ class TestDashboardUnits(unittest.TestCase):
         self.assertRegex(sensors.read_clock("24h"), r"^\d{2}:\d{2}:\d{2}$")
         self.assertRegex(sensors.read_clock("12h"), r"^\d{2}:\d{2}:\d{2} (AM|PM)$")
 
+    def test_el_reloj_no_depende_del_locale(self):
+        """Con GTK inicializado el locale cambia y %p sale vacio."""
+        import locale
+
+        from lcdtuf import sensors
+
+        try:
+            from lcdtuf import gui
+        except Exception:  # pragma: no cover - depende del entorno
+            self.skipTest("gi no disponible")
+        with tempfile.TemporaryDirectory() as tmp:
+            gui.LcdApplication(Path(tmp) / "config.toml")
+        locale.setlocale(locale.LC_ALL, "es_CL.UTF-8")
+        self.assertRegex(sensors.read_clock("12h"), r"^\d{2}:\d{2}:\d{2} (AM|PM)$")
+
 
 class TestSizeLimit(unittest.TestCase):
     """El JPEG siempre tiene que caber en los 39 chunks del LCD."""
@@ -1697,6 +1712,20 @@ class TestRutaPortableYDashboard(unittest.TestCase):
         payload = self.gui.LcdWindow._build_payload(ventana)
         self.assertEqual(payload["dashboard"]["time_format"], "12h")
         self.assertEqual(payload["dashboard"]["temperature_unit"], "fahrenheit")
+
+
+class TestArranqueDeLaGui(unittest.TestCase):
+    """La GUI tiene que poder arrancar."""
+
+    def test_la_aplicacion_se_puede_crear(self):
+        """Adw.Application no tiene set_icon_name: la GUI no abria."""
+        try:
+            from lcdtuf import gui
+        except Exception as exc:  # pragma: no cover - depende del entorno
+            self.skipTest(f"gi no disponible: {exc}")
+        with tempfile.TemporaryDirectory() as tmp:
+            app = gui.LcdApplication(Path(tmp) / "config.toml")
+            self.assertIsNotNone(app)
 
 
 class TestGuiSinBloqueo(unittest.TestCase):

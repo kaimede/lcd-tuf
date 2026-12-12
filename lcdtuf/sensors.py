@@ -158,6 +158,15 @@ def read_loadavg() -> tuple[float, float, float] | None:
 
 
 def read_clock(time_format: str = "24h") -> str:
+    """Reloj del panel.
+
+    El AM/PM se calcula aqui y no con %p: al inicializar GTK el proceso
+    cambia de locale (es_CL en esta maquina) y ahi %p sale vacio, asi que
+    el reloj se quedaba sin AM/PM.
+    """
     if str(time_format).lower() in ("12h", "12"):
-        return time.strftime("%I:%M:%S %p")
+        ahora = time.localtime()
+        hora = ahora.tm_hour % 12 or 12
+        sufijo = "AM" if ahora.tm_hour < 12 else "PM"
+        return f"{hora:02d}:{ahora.tm_min:02d}:{ahora.tm_sec:02d} {sufijo}"
     return time.strftime("%H:%M:%S")

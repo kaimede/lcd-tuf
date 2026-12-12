@@ -612,6 +612,18 @@ def run_daemon(config_path: Path | str | None = None,
     except RuntimeError as exc:
         _log(str(exc), "error")
         return 1
+    except OSError as exc:
+        # Lo normal es que el servicio se ejecute con su propio usuario y
+        # que /run/lcd-tuf lo cree systemd. Si el directorio es de otro o
+        # no se puede crear, se dice que es y que se puede hacer al
+        # respecto en vez de soltar un traceback.
+        _log(f"No se pudo preparar {daemon.runtime_dir}: {exc}", "error")
+        if os.geteuid() != 0:
+            _log("El servicio deberia correr como tu usuario y crear su "
+                 "directorio con systemd. Si sigue asi, reinstala con "
+                 "sudo ./scripts/install.sh (o con --root si prefieres el "
+                 "modo antiguo).", "error")
+        return 1
 
     def handle_signal(signum, frame):
         _log(f"Senal {signum} recibida, cerrando...")

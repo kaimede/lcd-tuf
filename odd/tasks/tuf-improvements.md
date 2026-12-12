@@ -182,4 +182,13 @@ seguridad de la misma familia que S6, y se cierra en el mismo commit.
 - `343aca8`: `UMask=0077` (sin el, el preview.png quedaba en 0644 y cualquier usuario local podia ver lo del panel) y `ProtectClock`, `ProtectKernelLogs`, `ProtectKernelModules`, `ProtectControlGroups` y `SystemCallArchitectures=native`. `ProtectKernelTunables` queda fuera a proposito: el daemon re-ata el USB escribiendo en sysfs.
 - El score de `systemd-analyze security` sigue siendo alto (8.2) por lo inevitable: el daemon corre como root para abrir `/dev/hidraw*` y no puede usar `PrivateDevices` ni `ProtectHome`.
 
+**L13** (el daemon sin root):
+- `docs/plan-sin-root.md` (escrito por un subagente, no por el padre).detailaba el plan; el padre lo implemento en `56743fb` y `1a947a1`.
+- Lo que cambia: el servicio corre **como el usuario que instala**, con el grupo `lcd-tuf` como grupo suplementario (creado con `sysusers.d`, asi que el usuario no tiene que meterse en el grupo) y una regla udev `MODE="0660", GROUP="lcd-tuf", TAG+="uaccess"` para el dispositivo. La unidad lleva `User=__USER__` y `RuntimeDirectoryMode=0700`.
+- Los tres motivos del root: (1) abrir el `hidraw` -> regla udev con grupo; (2) escribir el `config.toml` -> se resuelve solo al correr como el usuario; (3) re-atar el USB tras suspender -> helper de root puntual (`scripts/system-sleep-rebind.sh`, subcomando `lcdtuf rebind`), que **no** se instala por defecto porque falta medir si el kernel sigue desatando las interfaces.
+- El modo root se conserva: `scripts/install.sh --root` deja la unidad sin `User=` (escape hatch).
+- `lcdtuf/cli.py` gana el subcomando `rebind` y `doctor` informa del grupo del dispositivo; `daemon.py` avisa con un mensaje claro (sin traceback) cuando no puede crear su directorio de trabajo.
+- 125 tests. La unidad renderizada pasa `systemd-analyze verify` en los dos modos.
+- **Pendiente**: instalar en la maquina (pide sudo) y comprobar que el daemon abre el panel como usuario y que el panel sobrevive a una suspension.
+
 - Queda pendiente fuera del codigo: (a) la revision nativa no pudo ejecutarse porque el routing global de Gentle Shell no tiene modelo para `review-risk` (lo tiene que asignar la persona en los ajustes); (b) el `uninstall.sh` y la unidad solo se han probado en `--dry-run` y con `bash -n`, no en una instalacion real, porque eso pide root y reiniciar el servicio en esta maquina; (c) el job de `ruff` de la CI es el primero que se ejecuta, asi que puede sacar avisos.

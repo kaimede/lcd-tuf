@@ -17,10 +17,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Dependencias del sistema
+      - name: Dependencias
         run: |
+          # ffmpeg es un binario del sistema; Pillow y tomlkit se
+          # instalan con pip porque setup-python usa su propio Python y no
+          # ve los paquetes de apt (python3-pil).
           sudo apt-get update
-          sudo apt-get install -y python3-pil python3-tomlkit ffmpeg
+          sudo apt-get install -y ffmpeg
+          python3 -m pip install pillow tomlkit
       - name: Suite de tests
         run: python3 -m unittest discover -s tests -v
 

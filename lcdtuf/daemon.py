@@ -55,7 +55,7 @@ class Logger:
     def __call__(self, message: str, level: str = "info") -> None:
         if LOG_LEVELS.get(level, LOG_LEVELS["info"]) < self.level:
             return
-        prefix = f"[lcd-tuf] "
+        prefix = "[lcd-tuf] "
         if self.color and sys.stdout.isatty():
             prefix = f"{COLORS.get(level, '')}{prefix}{RESET}"
         print(f"{prefix}{message}", flush=True)

@@ -1216,9 +1216,6 @@ class TestLayout(unittest.TestCase):
                 f"el valor {valor!r} ({ancho}px) no cabe en su celda")
 
     def test_overlay_text_fits_the_bar(self):
-        from PIL import Image, ImageDraw
-
-        draw = ImageDraw.Draw(Image.new("RGB", (320, 320)))
         casos = [
             "CPU 46\u00b0   GPU 40\u00b0   NVMe 31\u00b0   LOAD 38%",
             "CPU 104\u00b0   GPU 88\u00b0   NVMe 104\u00b0   LOAD 100%",
@@ -1502,6 +1499,7 @@ class TestAckGif(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = config_mod.default_config()
             config["display"]["mode"] = "gif"
+            config["source"]["path"] = str(Path(tmp) / "panel.gif")
             motor = engine_mod.DisplayEngine(config, None, None)
             self.addCleanup(motor.close)
             sesion = SesionFalsa()
@@ -1518,7 +1516,7 @@ class TestAckGif(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             motor = engine_mod.DisplayEngine(config_mod.default_config(), None,
-                                            None)
+                                            Path(tmp) / "preview.png")
             self.addCleanup(motor.close)
             motor.last_ack = True
             motor._record(False, con_ack=False)

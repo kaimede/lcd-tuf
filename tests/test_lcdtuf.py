@@ -939,6 +939,33 @@ class TestInstalador(unittest.TestCase):
             codigo = cli.main(["--config", str(config_path), "status"])
             self.assertEqual(codigo, 2)
 
+    def test_la_unidad_renderizada_es_valida_para_systemd(self):
+        """Lo que systemd no acepta (comillas en WorkingDirectory, una
+        seccion [Install] que se pierde) rompe el servicio entero."""
+        import shutil
+        import subprocess
+
+        if not shutil.which("systemd-analyze"):
+            self.skipTest("systemd-analyze no disponible")
+        with tempfile.TemporaryDirectory() as tmp:
+            # El nombre tiene que ser el de la unidad: systemd lo deduce
+            # del nombre del fichero.
+            destino = Path(tmp) / "lcd-tuf.service"
+            subprocess.run(
+                [sys.executable, str(REPO / "scripts/render-template.py"),
+                 str(REPO / "systemd/lcd-tuf.service"), str(destino),
+                 "LIBDIR=/usr/lib/lcd-tuf", "PYTHON=/usr/bin/python3",
+                 "CONFIG=/home/usuario/config.toml"],
+                check=True,
+            )
+            proc = subprocess.run(
+                ["systemd-analyze", "verify", str(destino)],
+                capture_output=True, text=True, timeout=60,
+            )
+            salida = proc.stdout + proc.stderr
+            self.assertNotIn("bad unit file setting", salida)
+            self.assertNotIn("fatal error", salida)
+
     def test_la_unidad_se_puede_habilitar_en_el_arranque(self):
         """Sin [Install], el servicio no arranca solo tras el arranque."""
         unidad = (REPO / "systemd" / "lcd-tuf.service").read_text(

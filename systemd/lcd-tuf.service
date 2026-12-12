@@ -7,10 +7,14 @@ Type=simple
 # El codigo se instala en una ruta de root (__LIBDIR__) y la configuracion
 # sigue en el home del usuario (__CONFIG__): el codigo no puede ser del
 # usuario, la configuracion si.
-WorkingDirectory="__LIBDIR__"
+# OJO: en WorkingDirectory y Environment NO se ponen comillas: systemd no
+# las quita ahi y las toma como parte del valor (una ruta entrecomillada no
+# es una ruta absoluta). En ExecStart si valen, porque es una linea de
+# orden con su propio'analyseo de comillas.
+WorkingDirectory=__LIBDIR__
 ExecStart=__PYTHON__ -m lcdtuf --config "__CONFIG__" daemon
 Environment=PYTHONUNBUFFERED=1
-Environment="PYTHONPATH=__LIBDIR__"
+Environment=PYTHONPATH=__LIBDIR__
 Restart=always
 RestartSec=3
 RuntimeDirectory=lcd-tuf

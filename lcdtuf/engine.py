@@ -263,9 +263,17 @@ class DisplayEngine:
             self.log(f"No se pudo escribir la vista previa: {exc}", "warn")
 
     def _relax_preview_permissions(self) -> None:
+        """Ajusta los permisos de la vista previa.
+
+        En el modo root el daemon escribe como root y la GUI corre con
+        otro usuario: 0644 para que la pueda leer. Sin root es el mismo
+        usuario, asi que se queda en 0600 (lo que pide el UMask de la
+        unidad).
+        """
         import os
         try:
-            os.chmod(self.preview_path, 0o644)
+            modo = 0o644 if os.geteuid() == 0 else 0o600
+            os.chmod(self.preview_path, modo)
         except OSError:
             pass
 

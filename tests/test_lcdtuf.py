@@ -1438,6 +1438,26 @@ class TestPreviewImagen(unittest.TestCase):
             self.assertIsNone(motor.content_error)
             self.assertTrue(preview.exists(), "la vista previa debe escribirse")
 
+    def test_la_vista_previa_no_es_legible_por_otros(self):
+        """Sin root el daemon es el usuario de la GUI: 0600 alcanza."""
+        import os
+        import stat as stat_mod
+
+        from lcdtuf import engine as engine_mod
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            preview = Path(tmp) / "preview.png"
+            motor = engine_mod.DisplayEngine(config_mod.default_config(), None,
+                                            preview)
+            self.addCleanup(motor.close)
+            imagen = Path(tmp) / "panel.png"
+            Image.new("RGB", (320, 320)).save(imagen)
+            motor._write_preview(imagen)
+            modo = stat_mod.S_IMODE(os.stat(preview).st_mode)
+            esperado = 0o644 if os.geteuid() == 0 else 0o600
+            self.assertEqual(modo, esperado)
+
     def test_el_error_de_la_vista_previa_no_se_traga(self):
         from lcdtuf import engine as engine_mod
 

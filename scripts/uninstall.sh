@@ -10,6 +10,9 @@ UNIT="${LCD_TUF_UNIT:-/etc/systemd/system/lcd-tuf.service}"
 UDEV_RULE="${LCD_TUF_UDEV_RULE:-/etc/udev/rules.d/70-lcd-tuf.rules}"
 # El codigo instalado por install.sh (propiedad de root).
 LIBDIR="${LCD_TUF_LIBDIR:-/usr/lib/lcd-tuf}"
+# El grupo del dispositivo y su declaracion en sysusers.
+SERVICE_GROUP=lcd-tuf
+SYSUSERS_FILE=/usr/lib/sysusers.d/lcd-tuf.conf
 REMOVE_UDEV=0
 
 for arg in "$@"; do
@@ -51,6 +54,13 @@ systemctl daemon-reload
 if [[ -d "$LIBDIR" ]]; then
     rm -rf "$LIBDIR"
     echo "Codigo instalado eliminado: $LIBDIR"
+fi
+# El grupo del dispositivo tambien se va: si se queda, es un grupo del
+# sistema que ya no usa nadie.
+rm -f "$SYSUSERS_FILE"
+if getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
+    groupdel "$SERVICE_GROUP" 2>/dev/null \
+        && echo "Grupo eliminado: $SERVICE_GROUP" || true
 fi
 rm -f "$TARGET_HOME/.local/share/applications/lcd-tuf.desktop"
 rm -f "$TARGET_HOME/.local/bin/lcd-tuf"

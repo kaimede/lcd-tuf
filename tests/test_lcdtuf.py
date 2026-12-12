@@ -1102,6 +1102,14 @@ class TestInstalador(unittest.TestCase):
         self.assertIn("systemctl is-active", instalador)
         self.assertIn("journalctl -u lcd-tuf.service", instalador)
 
+    def test_el_desinstalador_borra_el_grupo_del_dispositivo(self):
+        """Si no, queda un grupo del sistema sin nada que lo use."""
+        uninstall = (REPO / "scripts" / "uninstall.sh").read_text(
+            encoding="utf-8")
+        self.assertIn("groupdel", uninstall)
+        self.assertIn("lcd-tuf", uninstall)
+        self.assertIn("sysusers.d", uninstall)
+
     def test_el_desinstalador_borra_el_codigo_instalado(self):
         """Si no, desinstalar deja codigo de root en el sistema."""
         uninstall = (REPO / "scripts" / "uninstall.sh").read_text(
